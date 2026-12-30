@@ -28,6 +28,14 @@ jobs:
       - name: Build debug APK
         run: ./gradlew --no-daemon :app:testDebugUnitTest :app:assembleDebug
         working-directory: AI-Animator-App
+      - name: Upload unit test report
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: AI-Animator-unit-test-results
+          path: AI-Animator-App/app/build/test-results/testDebugUnitTest/*.xml
+          if-no-files-found: warn
+          retention-days: 7
       - name: Verify APK package and signature
         run: |
           BADGING="$(aapt dump badging app/build/outputs/apk/debug/app-debug.apk)"
