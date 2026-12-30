@@ -21,6 +21,18 @@ data class AnimationPlan(
 
 class InvalidAnimationPlanException(message: String) : Exception(message)
 
+object AnimationPromptValidator {
+    fun validate(prompt: String): String? {
+        val trimmed = prompt.trim()
+        return when {
+            trimmed.isEmpty() -> "Enter an animation prompt first."
+            trimmed.length < 4 -> "Describe the movement with a little more detail."
+            trimmed.length > 1_000 -> "Keep the prompt under 1,000 characters."
+            else -> null
+        }
+    }
+}
+
 object AnimationPlanParser {
     private val parts = setOf("Head", "Torso", "Left Arm", "Right Arm", "Left Leg", "Right Leg")
 
@@ -69,6 +81,12 @@ object AnimationPlanParser {
             val amount = (frame.opt("amount") as? Number)?.toDouble() ?: Double.NaN
             if (!amount.isFinite()) {
                 throw InvalidAnimationPlanException("Keyframe ${index + 1} needs a numeric amount.")
+            }
+            val amountLimit = if (tool == "Turn") 360.0 else 10_000.0
+            if (kotlin.math.abs(amount) > amountLimit) {
+                throw InvalidAnimationPlanException(
+                    "Keyframe ${index + 1} has an amount outside the supported ${tool} range."
+                )
             }
             val note = (frame.opt("note") as? String)?.trim().orEmpty()
             if (note.isEmpty()) {

@@ -50,6 +50,9 @@ class OverlayService : Service() {
     private var previousStepButton: Button? = null
     private var nextStepButton: Button? = null
     private var resetButton: Button? = null
+    private var completeButton: Button? = null
+    private var restartButton: Button? = null
+    private var previewButton: Button? = null
     private var previewText: TextView? = null
     private var sessionText: TextView? = null
     private var instructionText: TextView? = null
@@ -64,6 +67,11 @@ class OverlayService : Service() {
     private var activeConnection: HttpURLConnection? = null
     private var generationCancelled = false
     private var generationFuture: Future<*>? = null
+    private var historyId: String? = null
+    private var originalPrompt: String = ""
+    private var activeAutomationCommandId: String? = null
+    private var automationStepIndex = 0
+    private var automationSteps: List<VerifiedAutomationStep> = emptyList()
 
     private val statusRefresh = object : Runnable {
         override fun run() {
@@ -99,6 +107,11 @@ class OverlayService : Service() {
         showPanel()
         refreshConnectionStatuses()
         mainHandler.postDelayed(statusRefresh, STATUS_REFRESH_INTERVAL_MS)
+    }
+
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        intent?.getStringExtra(EXTRA_HISTORY_ID)?.let(::loadHistoryEntry)
+        return START_NOT_STICKY
     }
 
     private fun showPanel() {
@@ -192,6 +205,12 @@ class OverlayService : Service() {
         sessionRow?.addView(makeButton("Stop") { stopSession() }, weightedButton())
         resetButton = makeButton("Reset") { resetSession() }.apply { visibility = View.GONE }
         sessionRow?.addView(resetButton, weightedButton())
+        completeButton = makeButton("Mark complete") { completeSession() }.apply { visibility = View.GONE }
+        sessionRow?.addView(completeButton, weightedButton())
+        restartButton = makeButton("Restart") { restartSession() }.apply { visibility = View.GONE }
+        sessionRow?.addView(restartButton, weightedButton())
+        previewButton = makeButton("Preview") { previewAnimation() }.apply { visibility = View.GONE }
+        sessionRow?.addView(previewButton, weightedButton())
         body.addView(sessionRow)
 
         body.addView(label("Animation plan preview"))
@@ -236,10 +255,11 @@ class OverlayService : Service() {
 
     private fun generatePlan() {
         val prompt = promptInput?.text?.toString()?.trim().orEmpty()
-        if (prompt.isEmpty()) {
-            showErrorMessage("Enter an animation prompt first.")
+        AnimationPromptValidator.validate(prompt)?.let {
+            showErrorMessage(it)
             return
         }
+        originalPrompt = prompt
         val requestId = executionManager.beginGeneration()
         if (requestId == null) {
             showErrorMessage("Stop or finish the current guided session before generating another plan.")
@@ -259,6 +279,7 @@ class OverlayService : Service() {
                     if (executionManager.generationSucceeded(requestId, plan)) {
                         generationFuture = null
                         clearActiveGeneration(requestId)
+                        historyId = AnimationHistoryStore.save(this, prompt, plan, "Ready")
                         renderExecutionState()
                     }
                 }
@@ -358,7 +379,9 @@ class OverlayService : Service() {
 
     private fun approveSession() {
         if (!executionManager.approve()) return
+        historyId?.let { AnimationHistoryStore.updateStatus(this, it, "Guided session running") }
         renderExecutionState()
+        startVerifiedAutomationForKeyframe()
     }
 
     private fun cancelApproval() {
@@ -368,32 +391,73 @@ class OverlayService : Service() {
 
     private fun pauseSession() {
         if (!executionManager.pause()) return
+        cancelVerifiedAutomation()
+        historyId?.let { AnimationHistoryStore.updateStatus(this, it, "Paused") }
         renderExecutionState()
     }
 
     private fun resumeSession() {
         if (!executionManager.resume()) return
+        historyId?.let { AnimationHistoryStore.updateStatus(this, it, "Guided session running") }
         renderExecutionState()
+        startVerifiedAutomationForKeyframe()
     }
 
     private fun showPreviousStep() {
-        if (executionManager.previousStep()) renderExecutionState()
+        if (executionManager.previousStep()) {
+            cancelVerifiedAutomation()
+            renderExecutionState()
+            startVerifiedAutomationForKeyframe()
+        }
     }
 
     private fun showNextStep() {
-        if (executionManager.nextStep()) renderExecutionState()
+        if (executionManager.nextStep()) {
+            cancelVerifiedAutomation()
+            renderExecutionState()
+            startVerifiedAutomationForKeyframe()
+        }
+    }
+
+    private fun completeSession() {
+        if (!executionManager.complete()) return
+        historyId?.let { AnimationHistoryStore.updateStatus(this, it, "Guided session completed") }
+        renderExecutionState()
+    }
+
+    private fun restartSession() {
+        if (!executionManager.restart()) return
+        historyId?.let { AnimationHistoryStore.updateStatus(this, it, "Guided session restarted") }
+        renderExecutionState()
+        startVerifiedAutomationForKeyframe()
     }
 
     private fun stopSession() {
         cancelActiveGeneration()
+        cancelVerifiedAutomation()
         executionManager.stop()
+        historyId?.let { AnimationHistoryStore.updateStatus(this, it, "Stopped") }
         renderExecutionState()
     }
 
     private fun resetSession() {
         cancelActiveGeneration()
+        cancelVerifiedAutomation()
         executionManager.reset()
+        historyId = null
+        originalPrompt = ""
         renderExecutionState()
+    }
+
+    private fun loadHistoryEntry(id: String) {
+        val entry = AnimationHistoryStore.load(this).firstOrNull { it.id == id } ?: return
+        val requestId = executionManager.beginGeneration() ?: return
+        if (executionManager.generationSucceeded(requestId, entry.plan)) {
+            historyId = entry.id
+            originalPrompt = entry.prompt
+            promptInput?.setText(entry.prompt)
+            renderExecutionState()
+        }
     }
 
     private fun refreshConnectionStatuses() {
@@ -467,6 +531,7 @@ class OverlayService : Service() {
                 AnimationExecutionState.GENERATING -> "Generating and validating the plan…"
                 AnimationExecutionState.ERROR -> current.error ?: "An error occurred."
                 AnimationExecutionState.STOPPED -> "No work is running. Nothing was edited in Roblox."
+                AnimationExecutionState.COMPLETED -> "Guided session marked complete. Use Animate It! playback to preview and save the project manually."
                 AnimationExecutionState.IDLE -> "No guided session is active."
                 else -> "No keyframe is selected."
             }
@@ -477,6 +542,8 @@ class OverlayService : Service() {
                     AnimationExecutionState.WAITING_FOR_APPROVAL ->
                         "Approval is required before the guided session starts. The user performs every edit manually."
                     AnimationExecutionState.ERROR -> current.error ?: "Could not generate a plan."
+                    AnimationExecutionState.COMPLETED ->
+                        "Guided instructions are complete. Press Animate It!'s Play control to preview and use its Save or Export controls manually."
                     else -> "Generate a plan to see manual instructions. The app does not click or edit Roblox."
                 }
             }
@@ -487,7 +554,8 @@ class OverlayService : Service() {
             AnimationExecutionState.READY,
             AnimationExecutionState.WAITING_FOR_APPROVAL,
             AnimationExecutionState.STOPPED,
-            AnimationExecutionState.ERROR
+            AnimationExecutionState.ERROR,
+            AnimationExecutionState.COMPLETED
         )
         startButton?.isEnabled = current.state == AnimationExecutionState.READY
         approvalRow?.visibility =
@@ -506,6 +574,7 @@ class OverlayService : Service() {
                 AnimationExecutionState.RUNNING,
                 AnimationExecutionState.PAUSED,
                 AnimationExecutionState.STOPPED,
+                AnimationExecutionState.COMPLETED,
                 AnimationExecutionState.ERROR
             )
         ) View.VISIBLE else View.GONE
@@ -517,15 +586,207 @@ class OverlayService : Service() {
             if (current.state !in setOf(
                     AnimationExecutionState.IDLE,
                     AnimationExecutionState.STOPPED,
+                    AnimationExecutionState.COMPLETED,
                     AnimationExecutionState.ERROR
                 )
             ) View.VISIBLE else View.GONE
         resetButton?.visibility =
-            if (current.state in setOf(AnimationExecutionState.STOPPED, AnimationExecutionState.ERROR)) {
+            if (current.state in setOf(
+                    AnimationExecutionState.STOPPED,
+                    AnimationExecutionState.ERROR,
+                    AnimationExecutionState.COMPLETED
+                )
+            ) {
                 View.VISIBLE
             } else {
                 View.GONE
             }
+        completeButton?.visibility =
+            if (current.state == AnimationExecutionState.RUNNING) View.VISIBLE else View.GONE
+        restartButton?.visibility =
+            if (current.state in setOf(
+                    AnimationExecutionState.STOPPED,
+                    AnimationExecutionState.COMPLETED,
+                    AnimationExecutionState.PAUSED
+                )
+            ) View.VISIBLE else View.GONE
+        previewButton?.visibility =
+            if (current.state in setOf(
+                    AnimationExecutionState.RUNNING,
+                    AnimationExecutionState.PAUSED,
+                    AnimationExecutionState.COMPLETED
+                )
+            ) View.VISIBLE else View.GONE
+    }
+
+    private fun startVerifiedAutomationForKeyframe() {
+        val snapshot = executionManager.snapshot()
+        val plan = snapshot.plan ?: return
+        if (snapshot.state != AnimationExecutionState.RUNNING) return
+        val accessibility = AccessibilityMonitor.snapshot(this)
+        if (!accessibility.serviceEnabled) {
+            instructionText?.text =
+                "Automatic controls are unavailable: enable the AI Animator accessibility helper, then approve the session again."
+            return
+        }
+        if (!accessibility.serviceConnected) {
+            instructionText?.text =
+                "Automatic controls are unavailable: the accessibility helper is disconnected. Use the manual instructions below."
+            return
+        }
+        if (!accessibility.robloxForeground) {
+            instructionText?.text =
+                "Automatic controls are paused because Roblox is not detected in the foreground. Open Roblox and Animate It!, then use Resume."
+            executionManager.pause()
+            renderExecutionState()
+            return
+        }
+
+        automationSteps = VerifiedAutomationStepPlanner.build(plan, snapshot.keyframeIndex)
+        automationStepIndex = 0
+        if (automationSteps.isEmpty()) {
+            instructionText?.text =
+                "No verified keyframe step is available. Use the manual instructions for this keyframe."
+            return
+        }
+        submitNextVerifiedAutomationStep()
+    }
+
+    private fun submitNextVerifiedAutomationStep() {
+        if (automationStepIndex >= automationSteps.size) {
+            val snapshot = executionManager.snapshot()
+            val frame = snapshot.plan?.keyframes?.getOrNull(snapshot.keyframeIndex)
+            instructionText?.text = if (frame == null) {
+                "Verified controls were processed. Check Animate It! visually."
+            } else {
+                "Verified controls were activated where exposed. MANUAL STEP: apply ${frame.tool} on ${frame.part}, axis ${frame.axis} = ${formatNumber(frame.amount)}, at ${formatNumber(frame.timeSeconds)} seconds. The app cannot verify the 3D keyframe yet."
+            }
+            return
+        }
+        val step = automationSteps[automationStepIndex]
+        activeAutomationCommandId = AccessibilityAutomationBridge.submit(
+            this,
+            step.type,
+            step.label,
+            step.progressPercent
+        )
+        pollVerifiedAutomation(activeAutomationCommandId!!, 0)
+    }
+
+    private fun pollVerifiedAutomation(commandId: String, attempts: Int) {
+        if (activeAutomationCommandId != commandId) return
+        val status = AccessibilityAutomationBridge.status(this, commandId)
+        when (status?.state) {
+            "success" -> {
+                AccessibilityAutomationBridge.clearCommand(this, commandId)
+                activeAutomationCommandId = null
+                automationStepIndex++
+                mainHandler.postDelayed({ submitNextVerifiedAutomationStep() }, 350)
+            }
+            "failed", "cancelled" -> {
+                activeAutomationCommandId = null
+                val message = status.message
+                executionManager.pause()
+                instructionText?.text =
+                    "Automatic control step paused: $message Use the manual instructions and press Resume after the control is available."
+                renderExecutionState()
+            }
+            "pending", "running" -> {
+                if (attempts >= 30) {
+                    cancelVerifiedAutomation()
+                    executionManager.pause()
+                    instructionText?.text =
+                        "Automatic control step timed out. Use the manual instructions and press Resume."
+                    renderExecutionState()
+                } else {
+                    mainHandler.postDelayed(
+                        { pollVerifiedAutomation(commandId, attempts + 1) },
+                        200
+                    )
+                }
+            }
+            else -> {
+                if (attempts >= 30) {
+                    cancelVerifiedAutomation()
+                    executionManager.pause()
+                    instructionText?.text =
+                        "The accessibility helper did not return a result. Use the manual instructions and press Resume."
+                    renderExecutionState()
+                } else {
+                    mainHandler.postDelayed(
+                        { pollVerifiedAutomation(commandId, attempts + 1) },
+                        200
+                    )
+                }
+            }
+        }
+    }
+
+    private fun cancelVerifiedAutomation() {
+        activeAutomationCommandId?.let {
+            AccessibilityAutomationBridge.cancel(this)
+        }
+        activeAutomationCommandId = null
+        automationSteps = emptyList()
+        automationStepIndex = 0
+    }
+
+    private fun previewAnimation() {
+        val accessibility = AccessibilityMonitor.snapshot(this)
+        if (!accessibility.serviceEnabled || !accessibility.serviceConnected ||
+            !accessibility.robloxForeground
+        ) {
+            instructionText?.text =
+                "To preview, open Roblox/Animate It!, enable the accessibility helper, and press Play in Animate It! manually."
+            return
+        }
+        activeAutomationCommandId = AccessibilityAutomationBridge.submit(
+            this,
+            AccessibilityAutomationCommandType.PREVIEW,
+            "Play"
+        )
+        pollPreviewStatus(activeAutomationCommandId!!, 0)
+    }
+
+    private fun pollPreviewStatus(commandId: String, attempts: Int) {
+        if (activeAutomationCommandId != commandId) return
+        val status = AccessibilityAutomationBridge.status(this, commandId)
+        when (status?.state) {
+            "success" -> {
+                AccessibilityAutomationBridge.clearCommand(this, commandId)
+                activeAutomationCommandId = null
+                instructionText?.text = status.message
+            }
+            "failed", "cancelled" -> {
+                activeAutomationCommandId = null
+                instructionText?.text =
+                    "Preview could not be activated automatically: ${status.message} Press Play manually in Animate It!."
+            }
+            "pending", "running" -> {
+                if (attempts >= 30) {
+                    cancelVerifiedAutomation()
+                    instructionText?.text =
+                        "Preview timed out. Press Play manually in Animate It!"
+                } else {
+                    mainHandler.postDelayed(
+                        { pollPreviewStatus(commandId, attempts + 1) },
+                        200
+                    )
+                }
+            }
+            else -> {
+                if (attempts >= 30) {
+                    cancelVerifiedAutomation()
+                    instructionText?.text =
+                        "The preview control did not return a result. Press Play manually in Animate It!"
+                } else {
+                    mainHandler.postDelayed(
+                        { pollPreviewStatus(commandId, attempts + 1) },
+                        200
+                    )
+                }
+            }
+        }
     }
 
     private fun cancelActiveGeneration() {
@@ -622,6 +883,7 @@ class OverlayService : Service() {
     override fun onDestroy() {
         mainHandler.removeCallbacks(statusRefresh)
         cancelActiveGeneration()
+        cancelVerifiedAutomation()
         executionManager.stop()
         panel?.takeIf { it.isAttachedToWindow }?.let(windowManager::removeView)
         panel = null
@@ -641,6 +903,7 @@ class OverlayService : Service() {
     override fun onBind(intent: Intent?): IBinder? = null
 
     companion object {
+        const val EXTRA_HISTORY_ID = "history_entry_id"
         private const val NOTIFICATION_ID = 7
         private const val OVERLAY_WIDTH_FRACTION = 0.9f
         private const val OVERLAY_HEIGHT_FRACTION = 0.78f

@@ -8,6 +8,7 @@ enum class AnimationExecutionState {
     RUNNING,
     PAUSED,
     STOPPED,
+    COMPLETED,
     ERROR
 }
 
@@ -82,6 +83,31 @@ class AnimationExecutionManager {
 
     @Synchronized
     fun resume(): Boolean = transition(AnimationExecutionState.PAUSED, AnimationExecutionState.RUNNING)
+
+    @Synchronized
+    fun complete(): Boolean = transition(
+        AnimationExecutionState.RUNNING,
+        AnimationExecutionState.COMPLETED
+    )
+
+    @Synchronized
+    fun restart(): Boolean {
+        val plan = current.plan ?: return false
+        if (current.state !in setOf(
+                AnimationExecutionState.RUNNING,
+                AnimationExecutionState.PAUSED,
+                AnimationExecutionState.STOPPED,
+                AnimationExecutionState.COMPLETED,
+                AnimationExecutionState.ERROR
+            )
+        ) return false
+        current = AnimationExecutionSnapshot(
+            state = AnimationExecutionState.RUNNING,
+            plan = plan,
+            keyframeIndex = 0
+        )
+        return true
+    }
 
     @Synchronized
     fun nextStep(): Boolean {

@@ -105,6 +105,18 @@ class AnimationExecutionManagerTest {
         assertFalse(manager.approve())
     }
 
+    @Test
+    fun completeAndRestartReturnToFirstKeyframe() {
+        startGuidedSession()
+        assertTrue(manager.nextStep())
+        assertTrue(manager.complete())
+        assertEquals(AnimationExecutionState.COMPLETED, manager.snapshot().state)
+
+        assertTrue(manager.restart())
+        assertEquals(AnimationExecutionState.RUNNING, manager.snapshot().state)
+        assertEquals(0, manager.snapshot().keyframeIndex)
+    }
+
     private fun generatePlan() {
         val requestId = manager.beginGeneration()!!
         assertTrue(manager.generationSucceeded(requestId, testPlan()))

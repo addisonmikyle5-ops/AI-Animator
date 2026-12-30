@@ -8,6 +8,7 @@ import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.provider.Settings
+import android.view.Gravity
 import android.view.ViewGroup
 import android.widget.Button
 import android.widget.EditText
@@ -19,10 +20,13 @@ import android.widget.Toast
 class MainActivity : Activity() {
     private var accessibilityStatus: TextView? = null
     private var controlsStatus: TextView? = null
+    private var overlayStatus: TextView? = null
+    private var providerStatus: TextView? = null
+    private var historyList: LinearLayout? = null
     private val statusHandler = Handler(Looper.getMainLooper())
     private val statusRefresh = object : Runnable {
         override fun run() {
-            refreshAccessibilityStatus()
+            refreshStatuses()
             statusHandler.postDelayed(this, STATUS_REFRESH_INTERVAL_MS)
         }
     }
@@ -31,92 +35,126 @@ class MainActivity : Activity() {
         super.onCreate(savedInstanceState)
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(28, 36, 28, 24)
+            setPadding(dp(18), dp(24), dp(18), dp(24))
             setBackgroundColor(0xFF111827.toInt())
         }
-        fun text(s: String, size: Float = 16f) = TextView(this).apply {
-            text = s; textSize = size; setTextColor(0xFFFFFFFF.toInt())
-        }
-        root.addView(text("AI Animator", 28f))
-        root.addView(text("Animation instructions for Roblox Animate It!"))
-        val info = text("Describe a movement to get a step-by-step plan with body parts, timeline times, and Turn or Move actions. The app does not directly control Roblox.")
-        info.setPadding(0, 18, 0, 18); root.addView(info)
+        root.addView(heading("AI Animator", 28f))
+        root.addView(subtitle("Roblox Animate It! guided animation assistant"))
+        root.addView(
+            card(
+                "Final setup checklist",
+                "Configure OpenRouter, enable the overlay and accessibility helper, open Roblox, then enter Animate It!. Automatic editing is not claimed unless the app has verified a real control."
+            )
+        )
 
-        root.addView(text("Accessibility helper", 20f))
-        root.addView(text("This setup step only checks whether Roblox is open and whether it exposes accessible controls. It does not edit animations or read content from other apps."))
-        accessibilityStatus = text("Accessibility status: checking…").also { root.addView(it) }
-        controlsStatus = text("Open Roblox to check for accessible controls.").also { root.addView(it) }
-        Button(this).apply {
-            text = "Set up accessibility helper"
-            setOnClickListener {
-                AlertDialog.Builder(this@MainActivity)
-                    .setTitle("Turn on the accessibility helper")
-                    .setMessage("In Android Accessibility settings, find AI Animator and turn on its service. The helper checks Roblox window changes and exposed control labels only; it does not tap controls or edit animations.")
-                    .setNegativeButton("Cancel", null)
-                    .setPositiveButton("Open settings") { _, _ ->
-                        startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
-                    }
-                    .show()
-            }
-        }.also { root.addView(it) }
-        Button(this).apply {
-            text = "Stop accessibility helper"
-            setOnClickListener {
-                if (AccessibilityMonitor.isServiceEnabled(this@MainActivity)) {
-                    AccessibilityMonitor.requestStop(this@MainActivity)
-                    accessibilityStatus?.text = "Stopping the accessibility helper…"
-                } else {
-                    Toast.makeText(this@MainActivity, "The accessibility helper is already off.", Toast.LENGTH_SHORT).show()
-                }
-            }
-        }.also { root.addView(it) }
+        providerStatus = statusText("AI provider: key not checked")
+        root.addView(providerStatus)
+        overlayStatus = statusText("Overlay: permission not checked")
+        root.addView(overlayStatus)
+        accessibilityStatus = statusText("Accessibility: checking…")
+        root.addView(accessibilityStatus)
+        controlsStatus = statusText("Animate It!: not verified")
+        root.addView(controlsStatus)
 
-        root.addView(text("OpenRouter API key"))
+        root.addView(heading("1. Configure OpenRouter", 20f))
         val keyField = EditText(this).apply {
-            hint = "Enter key on this phone"; setSingleLine(true); inputType = 129
-            setTextColor(0xFFFFFFFF.toInt()); setHintTextColor(0xFF9CA3AF.toInt())
+            hint = "OpenRouter API key"
+            setSingleLine(true)
+            inputType = 129
+            setTextColor(0xFFFFFFFF.toInt())
+            setHintTextColor(0xFF9CA3AF.toInt())
         }
         root.addView(keyField)
-        Button(this).apply {
-            text = "Save key securely"
-            setOnClickListener {
-                val value = keyField.text.toString().trim()
-                if (!value.startsWith("sk-or-") || value.length < 20) {
-                    Toast.makeText(this@MainActivity, "Check that this is an OpenRouter API key.", Toast.LENGTH_LONG).show()
-                } else {
-                    KeyVault.save(this@MainActivity, value); keyField.text.clear()
-                    Toast.makeText(this@MainActivity, "Key saved encrypted on this phone.", Toast.LENGTH_LONG).show()
+        val keyRow = row()
+        keyRow.addView(actionButton("Save key securely") {
+            val value = keyField.text.toString().trim()
+            if (!value.startsWith("sk-or-") || value.length < 20) {
+                Toast.makeText(this, "Enter a valid OpenRouter key beginning with sk-or-.", Toast.LENGTH_LONG).show()
+            } else {
+                KeyVault.save(this, value)
+                keyField.text.clear()
+                Toast.makeText(this, "Key saved encrypted on this phone.", Toast.LENGTH_LONG).show()
+                refreshStatuses()
+            }
+        }, weighted())
+        keyRow.addView(actionButton("Forget key") {
+            KeyVault.clear(this)
+            keyField.text.clear()
+            Toast.makeText(this, "Saved key removed.", Toast.LENGTH_SHORT).show()
+            refreshStatuses()
+        }, weighted())
+        root.addView(keyRow)
+
+        root.addView(heading("2. App permissions", 20f))
+        root.addView(actionButton("Set up accessibility helper") {
+            AlertDialog.Builder(this)
+                .setTitle("Enable the accessibility helper")
+                .setMessage(
+                    "Turn on AI Animator in Android Accessibility settings. The helper only observes Roblox window changes and whitelisted control labels. It does not tap, gesture, capture the screen, or read unrelated apps."
+                )
+                .setNegativeButton("Cancel", null)
+                .setPositiveButton("Open settings") { _, _ ->
+                    startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
                 }
+                .show()
+        })
+        root.addView(actionButton("Stop accessibility helper") {
+            if (AccessibilityMonitor.isServiceEnabled(this)) {
+                AccessibilityMonitor.requestStop(this)
+                accessibilityStatus?.text = "Accessibility: stopping…"
+            } else {
+                Toast.makeText(this, "Accessibility helper is already disabled.", Toast.LENGTH_SHORT).show()
             }
-        }.also { root.addView(it) }
-        Button(this).apply {
-            text = "Forget saved key"
-            setOnClickListener { KeyVault.clear(this@MainActivity); keyField.text.clear() }
-        }.also { root.addView(it) }
-        Button(this).apply {
-            text = "Allow display over other apps"
-            setOnClickListener {
-                if (!Settings.canDrawOverlays(this@MainActivity)) {
-                    startActivity(Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:$packageName")))
-                } else Toast.makeText(this@MainActivity, "Permission is enabled.", Toast.LENGTH_SHORT).show()
+        })
+        root.addView(actionButton("Allow display over other apps") {
+            if (!Settings.canDrawOverlays(this)) {
+                startActivity(Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:$packageName")))
+            } else {
+                Toast.makeText(this, "Overlay permission is enabled.", Toast.LENGTH_SHORT).show()
             }
-        }.also { root.addView(it) }
-        Button(this).apply {
-            text = "Start floating menu"
-            setOnClickListener {
-                if (KeyVault.load(this@MainActivity).isNullOrBlank()) {
-                    Toast.makeText(this@MainActivity, "Save the API key first.", Toast.LENGTH_LONG).show()
-                } else if (!Settings.canDrawOverlays(this@MainActivity)) {
-                    Toast.makeText(this@MainActivity, "Enable display-over-apps permission first.", Toast.LENGTH_LONG).show()
-                } else startForegroundService(Intent(this@MainActivity, OverlayService::class.java))
+            refreshStatuses()
+        })
+
+        root.addView(heading("3. Open Roblox and Animate It!", 20f))
+        root.addView(card(
+            "Manual by design",
+            "Open Roblox, enter Animate It!, and leave the floating panel available. AI Animator prepares approved plans and guides each keyframe; the app does not claim to create or save a Roblox project automatically."
+        ))
+        root.addView(actionButton("Start floating AI control center") {
+            if (KeyVault.load(this).isNullOrBlank()) {
+                Toast.makeText(this, "Save an OpenRouter API key first.", Toast.LENGTH_LONG).show()
+            } else if (!Settings.canDrawOverlays(this)) {
+                Toast.makeText(this, "Enable display-over-other-apps permission first.", Toast.LENGTH_LONG).show()
+            } else {
+                startForegroundService(Intent(this, OverlayService::class.java))
+                moveTaskToBack(true)
             }
-        }.also { root.addView(it) }
+        })
+
+        root.addView(heading("Animation history", 20f))
+        historyList = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        root.addView(historyList)
+        root.addView(actionButton("Clear animation history") {
+            AlertDialog.Builder(this)
+                .setTitle("Clear history")
+                .setMessage("Delete all saved animation plans from this phone?")
+                .setNegativeButton("Cancel", null)
+                .setPositiveButton("Clear") { _, _ ->
+                    AnimationHistoryStore.clear(this)
+                    refreshHistory()
+                }
+                .show()
+        })
+
         setContentView(ScrollView(this).apply { addView(root) }, ViewGroup.LayoutParams(-1, -1))
     }
 
     override fun onResume() {
         super.onResume()
-        statusRefresh.run()
+        refreshStatuses()
+        refreshHistory()
+        statusHandler.removeCallbacks(statusRefresh)
+        statusHandler.postDelayed(statusRefresh, STATUS_REFRESH_INTERVAL_MS)
     }
 
     override fun onPause() {
@@ -124,29 +162,141 @@ class MainActivity : Activity() {
         super.onPause()
     }
 
-    private fun refreshAccessibilityStatus() {
+    override fun onBackPressed() {
+        moveTaskToBack(true)
+    }
+
+    private fun refreshStatuses() {
+        providerStatus?.text =
+            if (KeyVault.load(this).isNullOrBlank()) {
+                "AI provider: OpenRouter key missing"
+            } else {
+                "AI provider: OpenRouter key saved securely"
+            }
+        overlayStatus?.text =
+            if (Settings.canDrawOverlays(this)) {
+                "Overlay: permission enabled"
+            } else {
+                "Overlay: permission required"
+            }
+
         val snapshot = AccessibilityMonitor.snapshot(this)
         accessibilityStatus?.text = when {
-            !snapshot.serviceEnabled -> "Accessibility helper: Disabled. Enable it in Android Settings to monitor Roblox."
-            !snapshot.serviceConnected -> "Accessibility helper: Enabled, but disconnected. Reopen or re-enable it in Android Settings."
-            !snapshot.recentWindowObservation -> "Accessibility helper: on. Waiting for an app-window change."
-            snapshot.robloxForeground -> "Roblox was observed in the foreground. This does not confirm Animate It! is open."
-            else -> "Roblox is not currently observed in the foreground."
+            !snapshot.serviceEnabled -> "Accessibility: Disabled"
+            !snapshot.serviceConnected -> "Accessibility: Enabled, disconnected"
+            snapshot.recentWindowObservation -> "Accessibility: Enabled and connected"
+            else -> "Accessibility: Enabled, waiting for a window change"
         }
         controlsStatus?.text = when {
-            !snapshot.serviceEnabled -> "No app controls are inspected until you enable the helper."
-            !snapshot.recentWindowObservation -> "Open Roblox and enter Animate It! to check which controls Android exposes."
-            !snapshot.robloxForeground -> "No Roblox controls are inspected while another app is in the foreground."
+            !snapshot.serviceEnabled -> "Animate It!: Not verified"
+            !snapshot.serviceConnected -> "Animate It!: Unknown"
+            !snapshot.robloxForeground -> "Roblox: Not detected • Animate It!: Not verified"
             snapshot.interactiveNodeCount == 0 ->
-                "Roblox exposes no interactive accessibility nodes in the current window. Its 3D controls may not be accessible; nothing will be clicked."
+                "Animate It!: Editor controls unavailable"
             snapshot.recognizedControls.isEmpty() ->
-                "Found ${snapshot.interactiveNodeCount} interactive accessibility nodes, but no known Animate It! control labels."
+                "Animate It!: Unknown • ${snapshot.interactiveNodeCount} accessible controls found"
             else ->
-                "Found ${snapshot.interactiveNodeCount} interactive nodes. Recognized labels: ${snapshot.recognizedControls.joinToString()}."
+                "Animate It!: Possible editor detected • ${snapshot.recognizedControls.joinToString()}"
         }
     }
 
+    private fun refreshHistory() {
+        val list = historyList ?: return
+        list.removeAllViews()
+        val entries = AnimationHistoryStore.load(this)
+        if (entries.isEmpty()) {
+            list.addView(card(
+                "No saved plans",
+                "Generated animation plans will appear here on this phone."
+            ))
+            return
+        }
+        entries.forEach { entry ->
+            val item = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                setPadding(dp(12), dp(12), dp(12), dp(12))
+                setBackgroundColor(0xFF1F2937.toInt())
+            }
+            item.addView(heading(entry.name, 16f))
+            item.addView(subtitle(
+                "${entry.plan.keyframes.size} keyframes • " +
+                    "${formatNumber(entry.plan.durationSeconds)} seconds • ${entry.executionStatus}"
+            ))
+            item.addView(subtitle(AnimationHistoryStore.formatDate(entry.createdAtMillis)))
+            item.addView(subtitle("Prompt: ${entry.prompt}", 12f))
+            val row = row()
+            row.addView(actionButton("Reopen") {
+                if (KeyVault.load(this).isNullOrBlank()) {
+                    Toast.makeText(this, "Save an OpenRouter API key before reopening.", Toast.LENGTH_LONG).show()
+                } else if (!Settings.canDrawOverlays(this)) {
+                    Toast.makeText(this, "Enable display-over-other-apps permission first.", Toast.LENGTH_LONG).show()
+                } else {
+                    startForegroundService(
+                        Intent(this, OverlayService::class.java)
+                            .putExtra(OverlayService.EXTRA_HISTORY_ID, entry.id)
+                    )
+                    moveTaskToBack(true)
+                }
+            }, weighted())
+            row.addView(actionButton("Delete") {
+                AnimationHistoryStore.delete(this, entry.id)
+                refreshHistory()
+            }, weighted())
+            item.addView(row)
+            val spacer = TextView(this).apply { setPadding(0, dp(8), 0, dp(8)); text = "" }
+            list.addView(item)
+            list.addView(spacer)
+        }
+    }
+
+    private fun heading(text: String, size: Float) = TextView(this).apply {
+        this.text = text
+        textSize = size
+        setTextColor(0xFFFFFFFF.toInt())
+        setPadding(0, dp(8), 0, dp(6))
+    }
+
+    private fun subtitle(text: String, size: Float = 13f) = TextView(this).apply {
+        this.text = text
+        textSize = size
+        setTextColor(0xFFD1D5DB.toInt())
+        setPadding(0, dp(2), 0, dp(4))
+    }
+
+    private fun statusText(text: String) = TextView(this).apply {
+        this.text = text
+        textSize = 13f
+        setTextColor(0xFFE5E7EB.toInt())
+        setPadding(dp(10), dp(7), dp(10), dp(7))
+        setBackgroundColor(0xFF1F2937.toInt())
+    }
+
+    private fun card(title: String, message: String) = LinearLayout(this).apply {
+        orientation = LinearLayout.VERTICAL
+        setPadding(dp(12), dp(10), dp(12), dp(12))
+        setBackgroundColor(0xFF1F2937.toInt())
+        addView(heading(title, 15f))
+        addView(subtitle(message))
+    }
+
+    private fun actionButton(text: String, action: () -> Unit) = Button(this).apply {
+        this.text = text
+        setOnClickListener { action() }
+    }
+
+    private fun row() = LinearLayout(this).apply {
+        orientation = LinearLayout.HORIZONTAL
+        gravity = Gravity.CENTER_VERTICAL
+    }
+
+    private fun weighted() = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+
+    private fun dp(value: Int): Int = (value * resources.displayMetrics.density).toInt()
+
+    private fun formatNumber(value: Double): String =
+        String.format(java.util.Locale.US, "%.2f", value).trimEnd('0').trimEnd('.')
+
     companion object {
-        private const val STATUS_REFRESH_INTERVAL_MS = 1_000L
+        private const val STATUS_REFRESH_INTERVAL_MS = 2_000L
     }
 }

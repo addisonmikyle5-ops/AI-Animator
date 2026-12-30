@@ -1,3 +1,3 @@
 <resources>
-    <string name="accessibility_service_description">Watches app-window changes to detect Roblox. It reads accessible interactive controls only while Roblox is active, stores only a count and recognized control labels on this device, and does not click, capture the screen, or send data anywhere.</string>
+    <string name="accessibility_service_description">Watches Roblox app-window changes and exposed controls. After explicit approval, it may activate exact body-part, Turn/Move, timeline, or Play controls that Android exposes. It does not use coordinates or gestures, does not capture the screen, and does not inspect unrelated apps.</string>
 </resources>

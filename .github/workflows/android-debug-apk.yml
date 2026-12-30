@@ -28,6 +28,14 @@ jobs:
       - name: Build debug APK
         run: ./gradlew --no-daemon :app:testDebugUnitTest :app:assembleDebug
         working-directory: AI-Animator-App
+      - name: Verify APK package and signature
+        run: |
+          BADGING="$(aapt dump badging app/build/outputs/apk/debug/app-debug.apk)"
+          echo "$BADGING" | grep -F "package: name='com.example.aianimator' versionCode='1' versionName='0.1'"
+          echo "$BADGING" | grep -F "sdkVersion:'26'"
+          echo "$BADGING" | grep -F "targetSdkVersion:'35'"
+          apksigner verify --verbose app/build/outputs/apk/debug/app-debug.apk
+        working-directory: AI-Animator-App
       - uses: actions/upload-artifact@v7
         with:
           name: AI-Animator-debug-APK
