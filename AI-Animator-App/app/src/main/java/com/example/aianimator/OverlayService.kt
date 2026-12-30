@@ -60,7 +60,7 @@ class OverlayService : Service() {
         val generate = Button(this).apply { text = "Generate with AI" }
         root.addView(generate)
         val output = TextView(this).apply {
-            text = "Example: Sit down, check a phone, stand up, and wave."
+            text = "Describe an action, such as: “Wave, turn around, and sit down.”"
             textSize = 13f; setTextColor(0xFFE5E7EB.toInt()); setPadding(5, 10, 5, 5)
         }
         root.addView(ScrollView(this).apply { addView(output) },
@@ -71,7 +71,17 @@ class OverlayService : Service() {
             if (request.isEmpty()) { output.text = "Type an animation first."; return@setOnClickListener }
             generate.isEnabled = false; output.text = "Generating animation plan..."
             worker.execute {
-                val answer = callOpenRouter(request)
+                val answer = try {
+                    AnimationPlanFormatter.format(AnimationPlanParser.parse(callOpenRouter(request)))
+                } catch (e: InvalidAnimationPlanException) {
+                    e.message ?: "The AI returned an invalid animation plan. Please try again."
+                } catch (e: java.io.IOException) {
+                    "Network error while contacting OpenRouter: ${e.message ?: "check your connection and try again."}"
+                } catch (e: org.json.JSONException) {
+                    "OpenRouter returned an unreadable response. Please try again."
+                } catch (e: IllegalStateException) {
+                    e.message ?: "Could not generate an animation plan. Please try again."
+                }
                 main.post { if (panel != null) { output.text = answer; generate.isEnabled = true } }
             }
         }
@@ -101,36 +111,43 @@ class OverlayService : Service() {
     }
 
     private fun callOpenRouter(userText: String): String {
-        val apiKey = KeyVault.load(this) ?: return "No saved API key. Reopen the app and save it."
-        var conn: HttpURLConnection? = null
+        val apiKey = KeyVault.load(this)
+            ?: throw IllegalStateException("No saved API key. Reopen the app and save your OpenRouter key.")
+        val conn = (URL("https://openrouter.ai/api/v1/chat/completions").openConnection() as HttpURLConnection).apply {
+            requestMethod = "POST"; connectTimeout = 20000; readTimeout = 40000; doOutput = true
+            setRequestProperty("Authorization", "Bearer $apiKey")
+            setRequestProperty("Content-Type", "application/json")
+            setRequestProperty("X-Title", "AI Animator")
+        }
         return try {
-            conn = (URL("https://openrouter.ai/api/v1/chat/completions").openConnection() as HttpURLConnection).apply {
-                requestMethod = "POST"; connectTimeout = 20000; readTimeout = 40000; doOutput = true
-                setRequestProperty("Authorization", "Bearer $apiKey")
-                setRequestProperty("Content-Type", "application/json")
-                setRequestProperty("X-Title", "AI Animator")
-            }
-            val instructions = "You plan safe, non-inappropriate animations for a blocky game character. " +
-                "Refuse sexual, hateful, graphic-violence, or self-harm requests. " +
-                "Return a short JSON object with summary, duration_seconds, and keyframes. " +
-                "Each keyframe has time, pose, and note. Allowed pose values: idle, walk, run, wave, phone, text, turn, sit, jump, dance, point. " +
-                "Do not claim you have controlled Roblox; only provide an animation plan."
+            val instructions = "Create a practical animation plan for the Roblox game Animate It! " +
+                "Return ONLY one valid JSON object, with no markdown or extra text, using exactly these fields: " +
+                "summary (string), duration_seconds (positive number), keyframes (array of 2 to 8 objects). " +
+                "Each keyframe must have time_seconds (number), part (exactly Head, Torso, Left Arm, Right Arm, Left Leg, or Right Leg), " +
+                "tool (exactly Turn or Move), axis (exactly X, Y, or Z), amount (number), and note (short beginner-friendly string). " +
+                "Put keyframes in strictly increasing time_seconds order, from zero through duration_seconds. " +
+                "Describe body-part adjustments, not screen coordinates. Do not invent interface controls or claim to operate Roblox. " +
+                "Do not create sexual, hateful, graphic-violence, or self-harm content. If the request is unsafe or cannot be represented, " +
+                "return the required JSON with a brief safe summary and simple, neutral keyframes."
             val body = JSONObject().put("model", "openrouter/free").put("temperature", 0.25)
                 .put("messages", JSONArray()
                     .put(JSONObject().put("role", "system").put("content", instructions))
                     .put(JSONObject().put("role", "user").put("content", userText)))
             conn.outputStream.use { it.write(body.toString().toByteArray(Charsets.UTF_8)) }
             val status = conn.responseCode
-            val stream = if (status in 200..299) conn.inputStream else conn.errorStream
-            val raw = stream.bufferedReader().use { it.readText() }
-            if (status !in 200..299) "OpenRouter error HTTP $status. Check key, account limits, and model access.\n$raw"
-            else {
-                val content = JSONObject(raw).getJSONArray("choices").getJSONObject(0)
-                    .getJSONObject("message").getString("content")
-                "AI animation plan:\n$content\n\nThis is a plan only. Roblox control is the next development stage."
+            if (status !in 200..299) {
+                throw IllegalStateException("OpenRouter returned HTTP $status. Check your API key, account limits, and network connection.")
             }
-        } catch (e: Exception) { "Connection problem: ${e.message ?: "unknown error"}" }
-        finally { conn?.disconnect() }
+            val raw = conn.inputStream.bufferedReader().use { it.readText() }
+            val response = JSONObject(raw)
+            response.optJSONArray("choices")?.optJSONObject(0)?.optJSONObject("message")
+                ?.optString("content")?.takeIf { it.isNotBlank() }
+                ?: throw InvalidAnimationPlanException("OpenRouter returned no animation plan. Please try again.")
+        } catch (e: java.net.SocketTimeoutException) {
+            throw IllegalStateException("The request timed out. Check your connection and try again.")
+        } finally {
+            conn.disconnect()
+        }
     }
 
     override fun onDestroy() {

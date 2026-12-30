@@ -24,8 +24,8 @@ class MainActivity : Activity() {
             text = s; textSize = size; setTextColor(0xFFFFFFFF.toInt())
         }
         root.addView(text("AI Animator", 28f))
-        root.addView(text("Floating AI controls for Roblox Animate It!"))
-        val info = text("Stage 1 connects the AI and displays a floating prompt menu. It does not move the Roblox character yet.")
+        root.addView(text("Animation instructions for Roblox Animate It!"))
+        val info = text("Describe a movement to get a step-by-step plan with body parts, timeline times, and Turn or Move actions. The app does not directly control Roblox.")
         info.setPadding(0, 18, 0, 18); root.addView(info)
 
         root.addView(text("OpenRouter API key"))

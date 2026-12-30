@@ -1,6 +1,6 @@
-# AI Animator Android — Stage 1
+# AI Animator Android
 
-This native Android project creates a draggable floating menu and connects its prompt box to OpenRouter.
+This native Android app creates a draggable floating prompt menu and connects to OpenRouter to generate beginner-friendly, step-by-step animation plans for Roblox Animate It!.
 
 ## Included
 - Local API-key entry screen.
@@ -8,13 +8,12 @@ This native Android project creates a draggable floating menu and connects its p
 - Permission flow for display-over-other-apps.
 - Floating menu with prompt input.
 - OpenRouter request using the `openrouter/free` model route.
-- AI-generated animation plan displayed in the floating menu.
+- Validated AI-generated JSON plans with 2–8 chronological keyframes (body part, Turn/Move tool, axis, amount, and note) displayed as instructions in the floating menu.
 
-## Not included yet
-It does NOT control Roblox, move the avatar, or operate Animate It's editor. That is a separate stage requiring testing of the game's visible controls and Android accessibility behavior. It cannot access Roblox's private game memory.
+The app does not directly control Roblox. Follow the generated instructions in Animate It!: use the timeline scrubber to select each time, tap the named body part, choose Turn or Move, adjust the listed axis, and press Play to preview.
 
 ## Build
-Open this folder in Android Studio, sync Gradle, then build the debug APK. Minimum Android version: Android 8.0 (API 26). This ZIP is source code, not an APK.
+Use Java 17, Gradle 8.9, and Android SDK Platform 35. From the repository root, run `cd AI-Animator-App && gradle :app:assembleDebug`. The debug APK is written to `AI-Animator-App/app/build/outputs/apk/debug/app-debug.apk`. You can also open `AI-Animator-App` in Android Studio and select **Build > Build Bundle(s) / APK(s) > Build APK(s)**. Minimum Android version: Android 8.0 (API 26).
 
 ## Key safety
 Enter the key only on the phone. Do not paste it into chat, screenshots, source code, or a shared APK. A parent/account owner should manage the provider account, terms, and usage limits.
