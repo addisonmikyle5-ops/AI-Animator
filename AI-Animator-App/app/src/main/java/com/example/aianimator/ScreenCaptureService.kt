@@ -104,7 +104,7 @@ class ScreenCaptureService : Service() {
             return START_NOT_STICKY
         }
         val resultCode = intent.getIntExtra(EXTRA_RESULT_CODE, Int.MIN_VALUE)
-        val resultData = intent.parcelableExtra(EXTRA_RESULT_DATA)
+        val resultData = intent.parcelableExtra<Intent>(EXTRA_RESULT_DATA)
         if (resultCode != RESULT_OK || resultData == null) {
             endCapture("Screen-capture consent data was missing. Start again and approve Android's prompt.", true)
             return START_NOT_STICKY
