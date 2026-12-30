@@ -7,6 +7,7 @@ data class ScreenCaptureSnapshot(
     val message: String,
     val frameCount: Long,
     val recognizedTargets: List<String>,
+    val recognizedControls: List<ScreenControlEvidence>,
     val updatedAtMillis: Long
 )
 
@@ -30,6 +31,7 @@ object ScreenCaptureStateStore {
                 message = "The previous capture session stopped reporting status. Start a new consented session.",
                 frameCount = preferences.getLong("frame_count", 0L),
                 recognizedTargets = emptyList(),
+                recognizedControls = emptyList(),
                 updatedAtMillis = updatedAt
             )
         }
@@ -39,6 +41,9 @@ object ScreenCaptureStateStore {
             frameCount = preferences.getLong("frame_count", 0L),
             recognizedTargets = preferences.getStringSet("recognized_targets", emptySet())
                 .orEmpty().toList().sorted(),
+            recognizedControls = ScreenRecognitionCodec.decode(
+                preferences.getString("recognized_controls", "[]").orEmpty()
+            ),
             updatedAtMillis = updatedAt
         )
     }
@@ -48,20 +53,22 @@ object ScreenCaptureStateStore {
         state: String,
         message: String,
         frameCount: Long = 0L,
-        recognizedTargets: Set<String> = emptySet()
+        recognizedTargets: Set<String> = emptySet(),
+        recognizedControls: List<ScreenControlEvidence> = emptyList()
     ) {
         context.getSharedPreferences(PREFERENCES, Context.MODE_PRIVATE).edit()
             .putString("state", state)
             .putString("message", message)
             .putLong("frame_count", frameCount)
             .putStringSet("recognized_targets", recognizedTargets)
+            .putString("recognized_controls", ScreenRecognitionCodec.encode(recognizedControls))
             .putLong("updated_at", System.currentTimeMillis())
             .apply()
     }
 
     private val ACTIVE_STATES = setOf(
         ScreenCaptureService.STATE_WAITING_FOR_ROBLOX,
-        ScreenCaptureService.STATE_ACTIVE_NO_MODEL
+        ScreenCaptureService.STATE_ACTIVE_RECOGNITION
     )
 
     private const val ACTIVE_STATE_MAX_AGE_MS = 10_000L

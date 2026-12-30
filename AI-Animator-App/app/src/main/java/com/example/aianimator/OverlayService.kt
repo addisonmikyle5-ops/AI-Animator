@@ -161,7 +161,7 @@ class OverlayService : Service() {
             val state = ScreenCaptureStateStore.snapshot(this).state
             if (state in setOf(
                     ScreenCaptureService.STATE_WAITING_FOR_ROBLOX,
-                    ScreenCaptureService.STATE_ACTIVE_NO_MODEL,
+                    ScreenCaptureService.STATE_ACTIVE_RECOGNITION,
                     "stale"
                 )
             ) {
@@ -505,7 +505,11 @@ class OverlayService : Service() {
         }
         val screen = ScreenCaptureStateStore.snapshot(this)
         screenRecognitionStatus?.text =
-            "Screen recognition: ${screen.state.replace('_', ' ')} • ${screen.message}"
+            "Screen recognition: ${screen.state.replace('_', ' ')} • ${screen.message}" +
+                screen.recognizedControls.takeIf { it.isNotEmpty() }?.let { controls ->
+                    "\nOCR candidates (not verified controls): " +
+                        controls.joinToString("; ") { it.toDisplaySummary() }
+                }.orEmpty()
 
         if (lastRobloxDetected && !snapshot.robloxForeground &&
             executionManager.snapshot().state == AnimationExecutionState.RUNNING

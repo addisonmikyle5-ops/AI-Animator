@@ -36,6 +36,7 @@ class ScreenCaptureService : Service() {
     private var capturedHeight = 0
     private var capturedRotation = 0
     private var displayListenerRegistered = false
+    private var visualRecognizer: OnDeviceTextScreenRecognizer? = null
     @Volatile private var isStopping = false
     private val displayManager by lazy { getSystemService(DisplayManager::class.java) }
 
@@ -157,7 +158,7 @@ class ScreenCaptureService : Service() {
             ScreenCaptureStateStore.update(
                 this,
                 STATE_WAITING_FOR_ROBLOX,
-                "Capture is authorized and active. Frames are processed only while Roblox is the observed foreground app. No screenshots are saved; no visual-control model is installed yet."
+                "Capture is authorized and active. On-device text recognition runs only while Roblox is observed in the foreground. Frames are not saved."
             )
             lastStatusAtMillis = System.currentTimeMillis()
         } catch (error: SecurityException) {
@@ -213,26 +214,57 @@ class ScreenCaptureService : Service() {
 
         var frameForClearing: ScreenFrame? = null
         try {
-            if (!AccessibilityMonitor.isRobloxForegroundFresh(this)) {
+            val robloxForegroundFresh = AccessibilityMonitor.isRobloxForegroundFresh(this)
+            if (!robloxForegroundFresh) {
                 updateWaitingStatus()
                 return
             }
 
             val now = System.currentTimeMillis()
             if (now - lastFrameAtMillis < FRAME_INTERVAL_MS) return
+            val currentRotation =
+                displayManager.getDisplay(Display.DEFAULT_DISPLAY)?.rotation ?: -1
+            val layoutMatches = ScreenRecognitionPolicy.layoutMatches(
+                image.width,
+                image.height,
+                currentRotation,
+                capturedWidth,
+                capturedHeight,
+                capturedRotation
+            )
+            if (!layoutMatches) {
+                throw IllegalStateException("The captured frame no longer matches the approved display layout.")
+            }
+            if (!ScreenRecognitionPolicy.mayProcessFrame(
+                    projectionActive = projection != null && !isStopping,
+                    robloxForegroundFresh = robloxForegroundFresh,
+                    layoutMatches = layoutMatches
+                )
+            ) {
+                updateWaitingStatus()
+                return
+            }
             val frame = image.toScreenFrame(now)
             frameForClearing = frame
             lastFrameAtMillis = now
-            val evidence = UnconfiguredVisualScreenRecognizer.recognize(frame)
-            val actionableTargets = evidence.filter(ScreenRecognitionPolicy::mayTarget)
+            val recognizer = visualRecognizer ?: OnDeviceTextScreenRecognizer().also {
+                visualRecognizer = it
+            }
+            val evidence = recognizer.recognize(frame)
+            val recognizedTargets = evidence.filter { it.visible && it.unique }
                 .mapTo(mutableSetOf()) { it.target.name }
             frameCount++
             ScreenCaptureStateStore.update(
                 this,
-                STATE_ACTIVE_NO_MODEL,
-                "Screen frame processed locally. No screenshots are retained. The visual recognizer is not configured, so no controls are identified or actionable.",
+                STATE_ACTIVE_RECOGNITION,
+                if (recognizedTargets.isEmpty()) {
+                    "On-device text recognition found no unambiguous supported labels. No screen control is actionable."
+                } else {
+                    "Text labels recognized: ${recognizedTargets.sorted().joinToString()}. These are not verified controls; screen gestures remain disabled."
+                },
                 frameCount,
-                actionableTargets
+                recognizedTargets,
+                evidence
             )
             lastStatusAtMillis = now
         } catch (error: RuntimeException) {
@@ -325,6 +357,11 @@ class ScreenCaptureService : Service() {
             displayManager.unregisterDisplayListener(displayListener)
             displayListenerRegistered = false
         }
+        val activeRecognizer = visualRecognizer
+        visualRecognizer = null
+        if (activeRecognizer != null && frameHandler?.post { activeRecognizer.close() } != true) {
+            activeRecognizer.close()
+        }
         projection?.unregisterCallback(projectionCallback)
         val activeProjection = projection
         projection = null
@@ -400,12 +437,8 @@ class ScreenCaptureService : Service() {
         private const val PIXEL_FORMAT_RGBA_8888 = android.graphics.PixelFormat.RGBA_8888
 
         const val STATE_WAITING_FOR_ROBLOX = "waiting_for_roblox"
-        const val STATE_ACTIVE_NO_MODEL = "active_no_model"
+        const val STATE_ACTIVE_RECOGNITION = "active_recognition"
         const val STATE_STOPPED = "stopped"
         const val STATE_ERROR = "error"
     }
-}
-
-private object UnconfiguredVisualScreenRecognizer : VisualScreenRecognizer {
-    override fun recognize(frame: ScreenFrame): List<ScreenControlEvidence> = emptyList()
 }

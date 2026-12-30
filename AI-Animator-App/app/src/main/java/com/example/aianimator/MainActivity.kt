@@ -293,7 +293,11 @@ class MainActivity : Activity() {
         }
         val screen = ScreenCaptureStateStore.snapshot(this)
         screenCaptureStatus?.text =
-            "Screen recognition: ${screen.state.replace('_', ' ')} • ${screen.message}"
+            "Screen recognition: ${screen.state.replace('_', ' ')} • ${screen.message}" +
+                screen.recognizedControls.takeIf { it.isNotEmpty() }?.let { controls ->
+                    "\nOCR candidates (not verified controls): " +
+                        controls.joinToString("; ") { it.toDisplaySummary() }
+                }.orEmpty()
     }
 
     private fun requestScreenCapture() {
@@ -312,7 +316,7 @@ class MainActivity : Activity() {
         }
         if (state in setOf(
                 ScreenCaptureService.STATE_WAITING_FOR_ROBLOX,
-                ScreenCaptureService.STATE_ACTIVE_NO_MODEL
+                ScreenCaptureService.STATE_ACTIVE_RECOGNITION
             )
         ) {
             Toast.makeText(this, "Screen recognition is already active.", Toast.LENGTH_SHORT).show()

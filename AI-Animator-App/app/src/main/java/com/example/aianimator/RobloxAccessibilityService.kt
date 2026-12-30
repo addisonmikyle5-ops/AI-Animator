@@ -32,7 +32,7 @@ class RobloxAccessibilityService : AccessibilityService() {
                 AccessibilityMonitor.recordServiceConnection(this@RobloxAccessibilityService, connected = true)
                 if (ScreenCaptureStateStore.snapshot(this@RobloxAccessibilityService).state in setOf(
                         ScreenCaptureService.STATE_WAITING_FOR_ROBLOX,
-                        ScreenCaptureService.STATE_ACTIVE_NO_MODEL
+                        ScreenCaptureService.STATE_ACTIVE_RECOGNITION
                     )
                 ) {
                     val root = findActiveRobloxRoot()
