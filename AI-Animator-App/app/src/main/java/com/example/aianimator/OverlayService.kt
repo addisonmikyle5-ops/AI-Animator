@@ -118,7 +118,7 @@ class OverlayService : Service() {
         windowManager = getSystemService(WINDOW_SERVICE) as WindowManager
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(dp(12), dp(8), dp(12), dp(10))
+            setPadding(dp(7), dp(4), dp(7), dp(6))
             setBackgroundColor(0xF01B2432.toInt())
         }
         val header = LinearLayout(this).apply {
@@ -127,22 +127,17 @@ class OverlayService : Service() {
         }
         val title = TextView(this).apply {
             text = "AI Animator  •  drag here"
-            textSize = 15f
+            textSize = 13f
             setTextColor(0xFFFFFFFF.toInt())
-            setPadding(dp(4), dp(8), dp(4), dp(8))
+            setPadding(dp(3), dp(4), dp(3), dp(4))
         }
-        val minimizeButton = Button(this).apply {
-            text = "Minimize"
-            setOnClickListener {
+        lateinit var minimizeButton: Button
+        minimizeButton = makeButton("–") {
                 minimized = !minimized
                 content?.visibility = if (minimized) View.GONE else View.VISIBLE
-                text = if (minimized) "Expand" else "Minimize"
+                minimizeButton.text = if (minimized) "+" else "–"
             }
-        }
-        val closeButton = Button(this).apply {
-            text = "Close"
-            setOnClickListener { closeOverlay() }
-        }
+        val closeButton = makeButton("×") { closeOverlay() }
         header.addView(title, LinearLayout.LayoutParams(0, -2, 1f))
         header.addView(minimizeButton)
         header.addView(closeButton)
@@ -222,11 +217,10 @@ class OverlayService : Service() {
         }
         body.addView(ScrollView(this).apply {
             addView(previewText)
-        }, LinearLayout.LayoutParams(-1, dp(170)))
+        }, LinearLayout.LayoutParams(-1, dp(90)))
 
         body.addView(label(
-            "Guided mode only: perform each listed action yourself in Animate It!. " +
-                "The overlay does not send taps or gestures."
+            "Approved node taps are conditional. 3D rotation and movement remain manual."
         ))
         content?.addView(body)
         root.addView(content, LinearLayout.LayoutParams(-1, 0, 1f))
@@ -239,8 +233,8 @@ class OverlayService : Service() {
             WindowManager.LayoutParams.TYPE_PHONE
         }
         val params = WindowManager.LayoutParams(
-            (resources.displayMetrics.widthPixels * OVERLAY_WIDTH_FRACTION).toInt(),
-            (resources.displayMetrics.heightPixels * OVERLAY_HEIGHT_FRACTION).toInt(),
+            overlayWidth(),
+            overlayHeight(),
             windowType,
             WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL,
             PixelFormat.TRANSLUCENT
@@ -822,19 +816,25 @@ class OverlayService : Service() {
         text = value
         textSize = 12f
         setTextColor(0xFFD1D5DB.toInt())
-        setPadding(dp(4), dp(2), dp(4), dp(2))
+        setPadding(dp(3), dp(1), dp(3), dp(1))
     }
 
     private fun label(value: String) = TextView(this).apply {
         text = value
         textSize = 13f
         setTextColor(0xFFFFFFFF.toInt())
-        setPadding(dp(4), dp(7), dp(4), dp(5))
+        setPadding(dp(3), dp(3), dp(3), dp(2))
     }
 
     private fun makeButton(value: String, action: () -> Unit) =
         Button(this).apply {
             text = value
+            textSize = 11f
+            minHeight = dp(34)
+            minimumHeight = dp(34)
+            minWidth = 0
+            minimumWidth = 0
+            setPadding(dp(3), 0, dp(3), 0)
             setOnClickListener { action() }
         }
 
@@ -848,6 +848,12 @@ class OverlayService : Service() {
     private fun matchWrap() = LinearLayout.LayoutParams(-1, -2)
 
     private fun dp(value: Int): Int = (value * resources.displayMetrics.density).toInt()
+
+    private fun overlayWidth(): Int =
+        minOf((resources.displayMetrics.widthPixels * OVERLAY_WIDTH_FRACTION).toInt(), dp(MAX_OVERLAY_WIDTH_DP))
+
+    private fun overlayHeight(): Int =
+        minOf((resources.displayMetrics.heightPixels * OVERLAY_HEIGHT_FRACTION).toInt(), dp(MAX_OVERLAY_HEIGHT_DP))
 
     private fun formatNumber(value: Double): String =
         String.format(Locale.US, "%.2f", value).trimEnd('0').trimEnd('.')
@@ -895,8 +901,8 @@ class OverlayService : Service() {
         super.onConfigurationChanged(newConfig)
         val overlay = panel?.takeIf { it.isAttachedToWindow } ?: return
         val params = overlay.layoutParams as? WindowManager.LayoutParams ?: return
-        params.width = (resources.displayMetrics.widthPixels * OVERLAY_WIDTH_FRACTION).toInt()
-        params.height = (resources.displayMetrics.heightPixels * OVERLAY_HEIGHT_FRACTION).toInt()
+        params.width = overlayWidth()
+        params.height = overlayHeight()
         windowManager.updateViewLayout(overlay, params)
     }
 
@@ -905,8 +911,10 @@ class OverlayService : Service() {
     companion object {
         const val EXTRA_HISTORY_ID = "history_entry_id"
         private const val NOTIFICATION_ID = 7
-        private const val OVERLAY_WIDTH_FRACTION = 0.9f
-        private const val OVERLAY_HEIGHT_FRACTION = 0.78f
+        private const val OVERLAY_WIDTH_FRACTION = 0.58f
+        private const val OVERLAY_HEIGHT_FRACTION = 0.5f
+        private const val MAX_OVERLAY_WIDTH_DP = 320
+        private const val MAX_OVERLAY_HEIGHT_DP = 380
         private const val STATUS_REFRESH_INTERVAL_MS = 1_000L
         private const val CONNECT_TIMEOUT_MS = 20_000
         private const val READ_TIMEOUT_MS = 40_000
