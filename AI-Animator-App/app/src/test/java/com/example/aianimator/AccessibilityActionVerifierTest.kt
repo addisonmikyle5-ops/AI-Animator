@@ -60,4 +60,12 @@ class AccessibilityActionVerifierTest {
                 AccessibilityActionVerifier.Decision.TIMED_OUT
         )
     }
+
+    @Test
+    fun foregroundObservationMustBeFreshAndNotFromTheFuture() {
+        assertTrue(AccessibilityActionVerifier.isObservationRecent(9_000, 10_000, 1_000))
+        assertFalse(AccessibilityActionVerifier.isObservationRecent(8_999, 10_000, 1_000))
+        assertFalse(AccessibilityActionVerifier.isObservationRecent(10_001, 10_000, 1_000))
+        assertFalse(AccessibilityActionVerifier.isObservationRecent(0, 10_000, 1_000))
+    }
 }

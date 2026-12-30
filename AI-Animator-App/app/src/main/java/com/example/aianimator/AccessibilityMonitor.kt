@@ -38,8 +38,12 @@ object AccessibilityMonitor {
     fun snapshot(context: Context): AccessibilitySnapshot {
         val preferences = context.getSharedPreferences(PREFERENCES, Context.MODE_PRIVATE)
         val observedAt = preferences.getLong(OBSERVED_AT, 0L)
-        val recent = observedAt > 0L &&
-            System.currentTimeMillis() - observedAt <= OBSERVATION_MAX_AGE_MS
+        val now = System.currentTimeMillis()
+        val recent = AccessibilityActionVerifier.isObservationRecent(
+            observedAt,
+            now,
+            OBSERVATION_MAX_AGE_MS
+        )
         val enabled = isServiceEnabled(context)
         val serviceConnectedAt = preferences.getLong(SERVICE_CONNECTED_AT, 0L)
         val connected = enabled && preferences.getBoolean(SERVICE_CONNECTED, false) &&
@@ -59,6 +63,16 @@ object AccessibilityMonitor {
         )
     }
 
+    fun isRobloxForegroundFresh(context: Context, maxAgeMillis: Long = 5_000L): Boolean {
+        val preferences = context.getSharedPreferences(PREFERENCES, Context.MODE_PRIVATE)
+        val observedAt = preferences.getLong(OBSERVED_AT, 0L)
+        val now = System.currentTimeMillis()
+        val snapshot = snapshot(context)
+        return snapshot.serviceConnected &&
+            snapshot.robloxForeground &&
+            AccessibilityActionVerifier.isObservationRecent(observedAt, now, maxAgeMillis)
+    }
+
     internal fun recordWindow(
         context: Context,
         robloxForeground: Boolean,
@@ -70,6 +84,14 @@ object AccessibilityMonitor {
             .putLong(OBSERVED_AT, System.currentTimeMillis())
             .putInt(INTERACTIVE_NODE_COUNT, if (robloxForeground) interactiveNodeCount else 0)
             .putStringSet(RECOGNIZED_CONTROLS, if (robloxForeground) recognizedControls else emptySet())
+            .apply()
+    }
+
+    internal fun refreshRobloxForegroundObservation(context: Context) {
+        val preferences = context.getSharedPreferences(PREFERENCES, Context.MODE_PRIVATE)
+        preferences.edit()
+            .putBoolean(ROBLOX_FOREGROUND, true)
+            .putLong(OBSERVED_AT, System.currentTimeMillis())
             .apply()
     }
 

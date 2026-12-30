@@ -3,7 +3,10 @@ package com.example.aianimator
 import android.app.Activity
 import android.app.AlertDialog
 import android.content.Intent
+import android.content.pm.PackageManager
+import android.media.projection.MediaProjectionManager
 import android.net.Uri
+import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
@@ -22,6 +25,7 @@ class MainActivity : Activity() {
     private var controlsStatus: TextView? = null
     private var overlayStatus: TextView? = null
     private var providerStatus: TextView? = null
+    private var screenCaptureStatus: TextView? = null
     private var historyList: LinearLayout? = null
     private val statusHandler = Handler(Looper.getMainLooper())
     private val statusRefresh = object : Runnable {
@@ -55,6 +59,8 @@ class MainActivity : Activity() {
         root.addView(accessibilityStatus)
         controlsStatus = statusText("Animate It!: not verified")
         root.addView(controlsStatus)
+        screenCaptureStatus = statusText("Screen recognition: off")
+        root.addView(screenCaptureStatus)
 
         root.addView(heading("1. Configure OpenRouter", 20f))
         val keyField = EditText(this).apply {
@@ -90,7 +96,7 @@ class MainActivity : Activity() {
             AlertDialog.Builder(this)
                 .setTitle("Enable the accessibility helper")
                 .setMessage(
-                    "Turn on AI Animator in Android Accessibility settings. The helper only observes Roblox window changes and whitelisted control labels. It does not tap, gesture, capture the screen, or read unrelated apps."
+                    "Turn on AI Animator in Android Accessibility settings. The helper observes Roblox window changes and exposed control labels. It only activates exact matching accessibility controls after approval; it does not use screen coordinates or gestures."
                 )
                 .setNegativeButton("Cancel", null)
                 .setPositiveButton("Open settings") { _, _ ->
@@ -114,6 +120,16 @@ class MainActivity : Activity() {
             }
             refreshStatuses()
         })
+        root.addView(actionButton("Enable consent-based screen recognition") {
+            requestScreenCapture()
+        })
+        root.addView(actionButton("Stop screen recognition") {
+            stopScreenCapture()
+        })
+        root.addView(card(
+            "Screen privacy",
+            "Android displays its screen-sharing approval. Frames are processed in memory only while Roblox is confirmed in the foreground; screenshots are not saved or sent to OpenRouter. A foreground notification remains visible. No visual-control model is installed yet, so visual controls remain unrecognized."
+        ))
 
         root.addView(heading("3. Open Roblox and Animate It!", 20f))
         root.addView(card(
@@ -147,6 +163,10 @@ class MainActivity : Activity() {
         })
 
         setContentView(ScrollView(this).apply { addView(root) }, ViewGroup.LayoutParams(-1, -1))
+        if (intent.getBooleanExtra(EXTRA_START_SCREEN_CAPTURE, false)) {
+            intent.removeExtra(EXTRA_START_SCREEN_CAPTURE)
+            window.decorView.post { requestScreenCapture() }
+        }
     }
 
     override fun onResume() {
@@ -155,6 +175,78 @@ class MainActivity : Activity() {
         refreshHistory()
         statusHandler.removeCallbacks(statusRefresh)
         statusHandler.postDelayed(statusRefresh, STATUS_REFRESH_INTERVAL_MS)
+    }
+
+    @Deprecated("Deprecated in Android 5.0; retained for API 26 support.")
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        super.onActivityResult(requestCode, resultCode, data)
+        if (requestCode != REQUEST_SCREEN_CAPTURE) return
+        if (resultCode != RESULT_OK || data == null) {
+            ScreenCaptureStateStore.update(
+                this,
+                "denied",
+                "Screen-capture permission was not granted. No screen frames were captured."
+            )
+            refreshStatuses()
+            return
+        }
+
+        val accessibility = AccessibilityMonitor.snapshot(this)
+        if (!accessibility.serviceEnabled || !accessibility.serviceConnected) {
+            ScreenCaptureStateStore.update(
+                this,
+                "not_ready",
+                "Enable and connect the AI Animator accessibility helper before starting screen recognition. No frames were captured."
+            )
+            Toast.makeText(
+                this,
+                "Enable and connect the accessibility helper first.",
+                Toast.LENGTH_LONG
+            ).show()
+            refreshStatuses()
+            return
+        }
+
+        ScreenCaptureStateStore.update(
+            this,
+            ScreenCaptureService.STATE_WAITING_FOR_ROBLOX,
+            "Permission granted. Returning to Roblox; screen frames will be processed only while Roblox is confirmed in the foreground."
+        )
+        val serviceIntent = Intent(this, ScreenCaptureService::class.java)
+            .setAction(ScreenCaptureService.ACTION_START)
+            .putExtra(ScreenCaptureService.EXTRA_RESULT_CODE, resultCode)
+            .putExtra(ScreenCaptureService.EXTRA_RESULT_DATA, data)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            startForegroundService(serviceIntent)
+        } else {
+            startService(serviceIntent)
+        }
+        moveTaskToBack(true)
+    }
+
+    @Deprecated("Deprecated in Android 6.0; retained for API 26 support.")
+    override fun onRequestPermissionsResult(
+        requestCode: Int,
+        permissions: Array<out String>,
+        grantResults: IntArray
+    ) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        if (requestCode != REQUEST_NOTIFICATIONS) return
+        if (grantResults.firstOrNull() == PackageManager.PERMISSION_GRANTED) {
+            launchAndroidScreenCapturePrompt()
+        } else {
+            ScreenCaptureStateStore.update(
+                this,
+                "not_ready",
+                "Notification permission is needed for a visible, stop-able screen-capture notification. No frames were captured."
+            )
+            Toast.makeText(
+                this,
+                "Allow notifications before starting screen recognition.",
+                Toast.LENGTH_LONG
+            ).show()
+            refreshStatuses()
+        }
     }
 
     override fun onPause() {
@@ -199,6 +291,74 @@ class MainActivity : Activity() {
             else ->
                 "Animate It!: Possible editor detected • ${snapshot.recognizedControls.joinToString()}"
         }
+        val screen = ScreenCaptureStateStore.snapshot(this)
+        screenCaptureStatus?.text =
+            "Screen recognition: ${screen.state.replace('_', ' ')} • ${screen.message}"
+    }
+
+    private fun requestScreenCapture() {
+        val state = ScreenCaptureStateStore.snapshot(this).state
+        if (state == "stale") {
+            startService(
+                Intent(this, ScreenCaptureService::class.java)
+                    .setAction(ScreenCaptureService.ACTION_STOP)
+            )
+            Toast.makeText(
+                this,
+                "The old screen-capture session was stopped. Start a new session after the status updates.",
+                Toast.LENGTH_LONG
+            ).show()
+            return
+        }
+        if (state in setOf(
+                ScreenCaptureService.STATE_WAITING_FOR_ROBLOX,
+                ScreenCaptureService.STATE_ACTIVE_NO_MODEL
+            )
+        ) {
+            Toast.makeText(this, "Screen recognition is already active.", Toast.LENGTH_SHORT).show()
+            return
+        }
+        val accessibility = AccessibilityMonitor.snapshot(this)
+        if (!accessibility.serviceEnabled || !accessibility.serviceConnected) {
+            Toast.makeText(
+                this,
+                "Enable and connect the AI Animator accessibility helper first.",
+                Toast.LENGTH_LONG
+            ).show()
+            return
+        }
+        AlertDialog.Builder(this)
+            .setTitle("Allow screen recognition?")
+            .setMessage(
+                "Android will ask you to approve screen sharing. If approved, AI Animator processes screen frames locally only while Roblox is confirmed in the foreground. It does not save or upload screenshots. Notification permission is requested so a visible foreground notification can stop capture. Visual control recognition is not yet configured."
+            )
+            .setNegativeButton("Cancel", null)
+            .setPositiveButton("Continue") { _, _ ->
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+                    checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) !=
+                    PackageManager.PERMISSION_GRANTED
+                ) {
+                    requestPermissions(
+                        arrayOf(android.Manifest.permission.POST_NOTIFICATIONS),
+                        REQUEST_NOTIFICATIONS
+                    )
+                } else {
+                    launchAndroidScreenCapturePrompt()
+                }
+            }
+            .show()
+    }
+
+    private fun launchAndroidScreenCapturePrompt() {
+        val manager = getSystemService(MediaProjectionManager::class.java)
+        startActivityForResult(manager.createScreenCaptureIntent(), REQUEST_SCREEN_CAPTURE)
+    }
+
+    private fun stopScreenCapture() {
+        startService(
+            Intent(this, ScreenCaptureService::class.java)
+                .setAction(ScreenCaptureService.ACTION_STOP)
+        )
     }
 
     private fun refreshHistory() {
@@ -317,6 +477,9 @@ class MainActivity : Activity() {
         String.format(java.util.Locale.US, "%.2f", value).trimEnd('0').trimEnd('.')
 
     companion object {
+        const val EXTRA_START_SCREEN_CAPTURE = "start_screen_capture"
+        private const val REQUEST_SCREEN_CAPTURE = 4102
+        private const val REQUEST_NOTIFICATIONS = 4103
         private const val STATUS_REFRESH_INTERVAL_MS = 2_000L
     }
 }

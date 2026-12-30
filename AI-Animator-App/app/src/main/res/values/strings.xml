@@ -1,3 +1,3 @@
 <resources>
-    <string name="accessibility_service_description">Watches Roblox app-window changes and exposed controls. After explicit approval, it may activate exact body-part, Turn/Move, timeline, or Play controls that Android exposes. It does not use coordinates or gestures, does not capture the screen, and does not inspect unrelated apps.</string>
+    <string name="accessibility_service_description">Watches Roblox app-window changes and exposed controls. After explicit approval, it may activate exact body-part, Turn/Move, timeline, or Play controls that Android exposes. It does not use coordinates or gestures. Optional screen capture requires separate Android consent and is processed only while Roblox is confirmed in the foreground.</string>
 </resources>

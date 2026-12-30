@@ -30,6 +30,21 @@ class RobloxAccessibilityService : AccessibilityService() {
         override fun run() {
             if (preferences != null && !stopping) {
                 AccessibilityMonitor.recordServiceConnection(this@RobloxAccessibilityService, connected = true)
+                if (ScreenCaptureStateStore.snapshot(this@RobloxAccessibilityService).state in setOf(
+                        ScreenCaptureService.STATE_WAITING_FOR_ROBLOX,
+                        ScreenCaptureService.STATE_ACTIVE_NO_MODEL
+                    )
+                ) {
+                    val root = findActiveRobloxRoot()
+                    if (root != null) {
+                        inspectRobloxControls(root)
+                    } else {
+                        AccessibilityMonitor.recordWindow(
+                            this@RobloxAccessibilityService,
+                            robloxForeground = false
+                        )
+                    }
+                }
                 heartbeatHandler.postDelayed(this, SERVICE_HEARTBEAT_INTERVAL_MS)
             }
         }
@@ -57,8 +72,9 @@ class RobloxAccessibilityService : AccessibilityService() {
         if (AccessibilityMonitor.stopRequested(this)) {
             stopMonitoring()
         } else {
-            if (findRobloxRoot() != null) {
-                inspectRobloxControls()
+            val root = findActiveRobloxRoot()
+            if (root != null) {
+                inspectRobloxControls(root)
                 AccessibilityAutomationBridge.pending(this)?.let(::executeAutomationCommand)
             } else {
                 AccessibilityMonitor.recordWindow(this, robloxForeground = false)
@@ -83,15 +99,15 @@ class RobloxAccessibilityService : AccessibilityService() {
         }
     }
 
-    private fun inspectRobloxControls() {
+    private fun inspectRobloxControls(rootOverride: AccessibilityNodeInfo? = null) {
         val now = SystemClock.elapsedRealtime()
-        if (now - lastInspectionAt < INSPECTION_INTERVAL_MS) return
+        if (now - lastInspectionAt < INSPECTION_INTERVAL_MS) {
+            AccessibilityMonitor.refreshRobloxForegroundObservation(this)
+            return
+        }
         lastInspectionAt = now
 
-        val root = windows.asSequence()
-            .mapNotNull { it.root }
-            .firstOrNull { it.packageName?.toString() == ROBLOX_PACKAGE }
-            ?: rootInActiveWindow?.takeIf { it.packageName?.toString() == ROBLOX_PACKAGE }
+        val root = rootOverride ?: findRobloxRoot()
 
         if (root == null) {
             AccessibilityMonitor.recordWindow(this, robloxForeground = true)
@@ -119,11 +135,11 @@ class RobloxAccessibilityService : AccessibilityService() {
             visited++
             if ((node.isClickable || node.isCheckable) && !node.isEditable && !node.isPassword) {
                 interactiveCount++
-                val label = node.contentDescription?.toString() ?: node.text?.toString()
-                val normalizedLabel = label?.trim()?.lowercase(Locale.ROOT)
-                if (normalizedLabel != null) {
-                    RECOGNIZED_CONTROL_LABELS[normalizedLabel]?.let(recognized::add)
-                }
+            }
+            val label = node.contentDescription?.toString() ?: node.text?.toString()
+            val normalizedLabel = label?.trim()?.lowercase(Locale.ROOT)
+            if (normalizedLabel != null && !node.isPassword) {
+                RECOGNIZED_CONTROL_LABELS[normalizedLabel]?.let(recognized::add)
             }
             for (index in 0 until node.childCount) {
                 node.getChild(index)?.let(nodes::addLast)
@@ -133,7 +149,8 @@ class RobloxAccessibilityService : AccessibilityService() {
     }
 
     private fun executeAutomationCommand(command: AccessibilityAutomationCommand) {
-        if (!AccessibilityMonitor.snapshot(this).robloxForeground) {
+        val activeRoot = findActiveRobloxRoot()
+        if (activeRoot == null) {
             AccessibilityAutomationBridge.finishFailed(
                 this,
                 command.id,
@@ -141,7 +158,16 @@ class RobloxAccessibilityService : AccessibilityService() {
             )
             return
         }
-        val root = findRobloxRoot() ?: run {
+        inspectRobloxControls(activeRoot)
+        if (!AccessibilityMonitor.isRobloxForegroundFresh(this)) {
+            AccessibilityAutomationBridge.finishFailed(
+                this,
+                command.id,
+                "Roblox foreground state could not be freshly confirmed."
+            )
+            return
+        }
+        val root = findActiveRobloxRoot() ?: run {
             AccessibilityAutomationBridge.finishFailed(
                 this,
                 command.id,
@@ -298,7 +324,7 @@ class RobloxAccessibilityService : AccessibilityService() {
 
     private fun verifySelection(command: AccessibilityAutomationCommand, attempts: Int) {
         if (!isCurrentCommand(command.id)) return
-        val node = findRobloxRoot()?.let { findExactNode(it, command.label) }
+        val node = findActiveRobloxRoot()?.let { findExactNode(it, command.label) }
         when (AccessibilityActionVerifier.verificationDecision(
             verified = node != null && isNodeSelected(node),
             attempts = attempts,
@@ -329,7 +355,7 @@ class RobloxAccessibilityService : AccessibilityService() {
         attempts: Int
     ) {
         if (!isCurrentCommand(command.id)) return
-        val current = findRobloxRoot()?.let(::findTimelineNode)?.rangeInfo?.current
+        val current = findActiveRobloxRoot()?.let(::findTimelineNode)?.rangeInfo?.current
         val verified = current != null &&
             AccessibilityActionVerifier.isNearTimelineValue(
                 current = current,
@@ -361,7 +387,7 @@ class RobloxAccessibilityService : AccessibilityService() {
 
     private fun verifyPreview(command: AccessibilityAutomationCommand, attempts: Int) {
         if (!isCurrentCommand(command.id)) return
-        val root = findRobloxRoot()
+        val root = findActiveRobloxRoot()
         val playing = root?.let { findExactNode(it, "Pause") != null } == true
         when (AccessibilityActionVerifier.verificationDecision(
             AccessibilityActionVerifier.isPreviewPlaying(playing),
@@ -393,7 +419,7 @@ class RobloxAccessibilityService : AccessibilityService() {
 
     private fun isCurrentCommand(commandId: String): Boolean {
         if (!AccessibilityAutomationBridge.isActive(this, commandId)) return false
-        if (!AccessibilityMonitor.snapshot(this).robloxForeground) {
+        if (!AccessibilityMonitor.isRobloxForegroundFresh(this)) {
             AccessibilityAutomationBridge.finishFailed(
                 this,
                 commandId,
@@ -406,6 +432,13 @@ class RobloxAccessibilityService : AccessibilityService() {
 
     private fun findRobloxRoot(): AccessibilityNodeInfo? =
         windows.asSequence()
+            .mapNotNull { it.root }
+            .firstOrNull { it.packageName?.toString() == ROBLOX_PACKAGE }
+            ?: rootInActiveWindow?.takeIf { it.packageName?.toString() == ROBLOX_PACKAGE }
+
+    private fun findActiveRobloxRoot(): AccessibilityNodeInfo? =
+        windows.asSequence()
+            .filter { it.isActive }
             .mapNotNull { it.root }
             .firstOrNull { it.packageName?.toString() == ROBLOX_PACKAGE }
             ?: rootInActiveWindow?.takeIf { it.packageName?.toString() == ROBLOX_PACKAGE }
@@ -508,7 +541,7 @@ class RobloxAccessibilityService : AccessibilityService() {
     companion object {
         private const val ROBLOX_PACKAGE = "com.roblox.client"
         private const val INSPECTION_INTERVAL_MS = 500L
-        private const val SERVICE_HEARTBEAT_INTERVAL_MS = 5_000L
+        private const val SERVICE_HEARTBEAT_INTERVAL_MS = 2_000L
         private const val VERIFY_ACTION_DELAY_MS = 200L
         private const val MAX_VERIFICATION_ATTEMPTS = 5
         private const val MAX_NODES_TO_INSPECT = 250
@@ -521,6 +554,14 @@ class RobloxAccessibilityService : AccessibilityService() {
             "save" to "Save",
             "export" to "Export",
             "timeline" to "Timeline",
+            "playhead" to "Playhead",
+            "keyframe" to "Keyframe",
+            "x" to "X",
+            "x axis" to "X Axis",
+            "y" to "Y",
+            "y axis" to "Y Axis",
+            "z" to "Z",
+            "z axis" to "Z Axis",
             "keep pose here" to "Keep pose here",
             "look at" to "Look at",
             "size" to "Size",

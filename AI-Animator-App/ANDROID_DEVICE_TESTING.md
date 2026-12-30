@@ -10,7 +10,8 @@ GitHub Actions runs JVM unit tests and builds/verifies the APK. It does not inst
 2. Grant **Display over other apps** through Android's own settings.
 3. Enable the AI Animator accessibility helper through Android Accessibility settings. Confirm the app reports it enabled and connected.
 4. Open Roblox and enter Animate It!. Keep the app in the foreground and make sure no account, purchase, or security dialog is open.
-5. Generate and review a harmless test plan. Do not approve a multi-keyframe run until single-control checks pass.
+5. From the floating panel, choose screen recognition and read the privacy disclosure. On Android 13+, allow notifications so the foreground service has a visible stop action. Continue only if Android presents its screen-sharing approval. Denying either permission must leave capture stopped. After granting, the app returns to Roblox; verify the persistent foreground notification is visible.
+6. Generate and review a harmless test plan. Do not approve a multi-keyframe run until single-control checks pass.
 
 ## Required acceptance tests
 
@@ -27,10 +28,16 @@ Record each result as **passed**, **failed**, or **not exposed**; keep the exact
 | Joint transform | With a single approved keyframe, verify actual X/Y/Z Turn and Move values on a disposable project. Check resulting pose visually and numerically if Animate It! exposes values. |
 | Keyframe creation | Confirm Animate It! creates/updates exactly one keyframe at the intended time and pose; repeat the same run to check duplicate behavior. |
 | Recovery | Pause, resume, stop, switch away from Roblox, disconnect accessibility, and remove overlay permission during a disposable run. No later action may fire after a stop, lost foreground, or unverified control. |
+| Capture consent and revocation | Approve Android's capture prompt, confirm frames are processed only while Roblox is freshly observed in the foreground, switch to another app and confirm processing pauses, then stop from Googie or Android. Verify the ongoing notification disappears and capture state changes to stopped. |
+| Display-layout change | Rotate or resize the display during an approved capture. The service must stop instead of reusing a stale frame layout; a new session requires a fresh check and Android consent. |
+| Capture privacy | Inspect app storage and network traffic during capture: no screenshots/pixel frames should be persisted or uploaded. Confirm denying or revoking Android's projection prompt stops frame delivery. |
+| Visual recognition boundary | The current build has no visual model/OCR. It must report no visual detections and must not use a screenshot to trigger an action. Accessible labels are separate evidence and must be tested separately. |
 | Multi-keyframe run | Only after all prior tests pass, run at least three chronological keyframes and verify each timeline position, selected part/tool, pose, and keyframe in the editor. |
 
 ## Current automation boundary
 
 The service uses exact accessibility labels and Android accessibility node actions. It rejects ambiguous matching labels, verifies selected/checked state after selection, verifies the exposed timeline range value, and verifies playback only when a Pause control appears. If Android does not expose the expected state, the sequence stops and reports the reason.
 
-This does not operate Animate It's 3D gizmos. No verified accessible field or control for applying a joint's numeric X/Y/Z transform or confirming keyframe creation has been established. Do not add a coordinate/gesture calibration based on assumed positions. A future visual/gesture adapter needs explicit MediaProjection consent, device/display-specific calibration, confidence thresholds, foreground/window checks, revalidation before every gesture, and the acceptance tests above on real devices before it can be enabled by default.
+The optional MediaProjection capture foundation requires the app disclosure and Android system consent, runs as a `mediaProjection` foreground service, processes frames in memory only, and clears copied pixel buffers after processing. It will only consume frames when a fresh accessibility observation confirms Roblox is foreground. **There is no visual model/OCR in this build**: the recognition catalog and confidence gate are infrastructure only, return no detections, and cannot authorize actions.
+
+This does not operate Animate It's 3D gizmos. No verified accessible field or control for applying a joint's numeric X/Y/Z transform or confirming keyframe creation has been established. Do not add a coordinate/gesture calibration based on assumed positions. A future visual adapter needs an on-device model validated against actual editor states, device/display-specific testing, confidence thresholds, foreground/window checks, revalidation before every action, and the acceptance tests above on real devices before it can be enabled.

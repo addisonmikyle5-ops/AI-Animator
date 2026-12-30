@@ -13,6 +13,15 @@ object AccessibilityActionVerifier {
 
     fun isUnambiguousCandidateCount(count: Int): Boolean = count == 1
 
+    fun isObservationRecent(
+        observedAtMillis: Long,
+        nowMillis: Long,
+        maximumAgeMillis: Long
+    ): Boolean {
+        val age = nowMillis - observedAtMillis
+        return observedAtMillis > 0L && maximumAgeMillis >= 0L && age in 0..maximumAgeMillis
+    }
+
     fun verificationDecision(
         verified: Boolean,
         attempts: Int,

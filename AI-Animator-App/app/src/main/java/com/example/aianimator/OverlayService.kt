@@ -61,6 +61,7 @@ class OverlayService : Service() {
     private var robloxStatus: TextView? = null
     private var animateItStatus: TextView? = null
     private var controlsStatus: TextView? = null
+    private var screenRecognitionStatus: TextView? = null
     private var minimized = false
     private var lastRobloxDetected = false
     private var activeGenerationId: Long? = null
@@ -155,6 +156,27 @@ class OverlayService : Service() {
         robloxStatus = statusLine("Roblox: checking…").also(body::addView)
         animateItStatus = statusLine("Animate It!: not verified").also(body::addView)
         controlsStatus = statusLine("Accessible controls: none detected").also(body::addView)
+        screenRecognitionStatus = statusLine("Screen recognition: off").also(body::addView)
+        body.addView(makeButton("Screen recognition: consent / stop") {
+            val state = ScreenCaptureStateStore.snapshot(this).state
+            if (state in setOf(
+                    ScreenCaptureService.STATE_WAITING_FOR_ROBLOX,
+                    ScreenCaptureService.STATE_ACTIVE_NO_MODEL,
+                    "stale"
+                )
+            ) {
+                startService(
+                    Intent(this, ScreenCaptureService::class.java)
+                        .setAction(ScreenCaptureService.ACTION_STOP)
+                )
+            } else {
+                startActivity(
+                    Intent(this, MainActivity::class.java)
+                        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                        .putExtra(MainActivity.EXTRA_START_SCREEN_CAPTURE, true)
+                )
+            }
+        }, matchWrap())
 
         body.addView(label("Animation prompt"))
         promptInput = EditText(this).apply {
@@ -481,6 +503,9 @@ class OverlayService : Service() {
             "Accessible controls found: ${snapshot.interactiveNodeCount}" +
                 if (recognized.isEmpty()) "" else " • ${recognized.joinToString()}"
         }
+        val screen = ScreenCaptureStateStore.snapshot(this)
+        screenRecognitionStatus?.text =
+            "Screen recognition: ${screen.state.replace('_', ' ')} • ${screen.message}"
 
         if (lastRobloxDetected && !snapshot.robloxForeground &&
             executionManager.snapshot().state == AnimationExecutionState.RUNNING
