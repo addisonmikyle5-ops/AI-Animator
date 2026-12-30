@@ -14,10 +14,11 @@ class AnimationPlanTest {
     }
     @Test
     fun validPlanParsesAndKeepsChronologicalFrames() {
-        val plan = try {
-            AnimationPlanParser.parse(validJson())
+        val plan: AnimationPlan
+        try {
+            plan = AnimationPlanParser.parse(validJson())
         } catch (error: InvalidAnimationPlanException) {
-            fail("Valid plan was rejected: ${error.message}")
+            throw AssertionError("Valid plan was rejected: ${error.message}", error)
         }
 
         assertEquals("Wave with the right arm", plan.summary)

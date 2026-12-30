@@ -162,6 +162,7 @@ class MainActivity : Activity() {
         super.onPause()
     }
 
+    @Suppress("DEPRECATION")
     override fun onBackPressed() {
         moveTaskToBack(true)
     }
