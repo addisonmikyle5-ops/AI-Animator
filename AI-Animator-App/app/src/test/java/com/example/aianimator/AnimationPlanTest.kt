@@ -18,7 +18,7 @@ class AnimationPlanTest {
         try {
             plan = AnimationPlanParser.parse(validJson())
         } catch (error: InvalidAnimationPlanException) {
-            throw AssertionError("Valid plan was rejected: ${error.message}", error)
+            throw AssertionError("VALID_PLAN_REJECTED: ${error.message}", error)
         }
 
         assertEquals("Wave with the right arm", plan.summary)
@@ -80,7 +80,10 @@ class AnimationPlanTest {
             action()
             fail("Expected InvalidAnimationPlanException")
         } catch (error: InvalidAnimationPlanException) {
-            assertTrue(error.message.orEmpty().contains(expectedText, ignoreCase = true))
+            assertTrue(
+                "Expected '$expectedText' but got '${error.message}'",
+                error.message.orEmpty().contains(expectedText, ignoreCase = true)
+            )
         }
     }
 
