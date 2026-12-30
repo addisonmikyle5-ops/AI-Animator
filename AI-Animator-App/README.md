@@ -12,6 +12,9 @@ This native Android app creates a draggable floating prompt menu and connects to
 
 The app does not directly control Roblox. Follow the generated instructions in Animate It!: use the timeline scrubber to select each time, tap the named body part, choose Turn or Move, adjust the listed axis, and press Play to preview.
 
+## Accessibility helper status
+The opt-in accessibility helper currently detects Roblox window events and checks up to 250 accessible nodes in Roblox windows. It stores only the interactive-node count and exact matches for a small list of known control labels on this device. It does not inspect other apps' content, click controls, perform gestures, capture the screen, or execute animation plans. Roblox's 3D controls may not be exposed to Android accessibility; when they are unavailable, use the manual instructions above.
+
 ## Build
 Use Java 17 and Android SDK Platform 35. A Gradle 8.9 wrapper is included. From the repository root, run `cd AI-Animator-App && ./gradlew :app:assembleDebug`. The debug APK is written to `AI-Animator-App/app/build/outputs/apk/debug/app-debug.apk`. You can also open `AI-Animator-App` in Android Studio and select **Build > Build Bundle(s) / APK(s) > Build APK(s)**. Minimum Android version: Android 8.0 (API 26).
 

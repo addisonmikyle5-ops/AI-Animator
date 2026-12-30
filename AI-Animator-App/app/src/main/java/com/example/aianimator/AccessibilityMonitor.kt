@@ -1,0 +1,84 @@
+package com.example.aianimator
+
+import android.accessibilityservice.AccessibilityServiceInfo
+import android.content.ComponentName
+import android.content.Context
+import android.view.accessibility.AccessibilityManager
+
+data class AccessibilitySnapshot(
+    val serviceEnabled: Boolean,
+    val recentWindowObservation: Boolean,
+    val robloxForeground: Boolean,
+    val interactiveNodeCount: Int,
+    val recognizedControls: List<String>
+)
+
+object AccessibilityMonitor {
+    internal const val PREFERENCES = "accessibility_monitor"
+    internal const val STOP_REQUESTED = "stop_requested"
+    private const val ROBLOX_FOREGROUND = "roblox_foreground"
+    private const val OBSERVED_AT = "observed_at"
+    private const val INTERACTIVE_NODE_COUNT = "interactive_node_count"
+    private const val RECOGNIZED_CONTROLS = "recognized_controls"
+    private const val OBSERVATION_MAX_AGE_MS = 60_000L
+
+    fun isServiceEnabled(context: Context): Boolean {
+        val manager = context.getSystemService(AccessibilityManager::class.java)
+        val serviceName = ComponentName(context, RobloxAccessibilityService::class.java).className
+        return manager.getEnabledAccessibilityServiceList(AccessibilityServiceInfo.FEEDBACK_ALL_MASK)
+            .any { service ->
+                val info = service.resolveInfo?.serviceInfo
+                info?.packageName == context.packageName && info.name == serviceName
+            }
+    }
+
+    fun snapshot(context: Context): AccessibilitySnapshot {
+        val preferences = context.getSharedPreferences(PREFERENCES, Context.MODE_PRIVATE)
+        val observedAt = preferences.getLong(OBSERVED_AT, 0L)
+        val recent = observedAt > 0L &&
+            System.currentTimeMillis() - observedAt <= OBSERVATION_MAX_AGE_MS
+        val enabled = isServiceEnabled(context)
+        val foreground = enabled && recent && preferences.getBoolean(ROBLOX_FOREGROUND, false)
+        return AccessibilitySnapshot(
+            serviceEnabled = enabled,
+            recentWindowObservation = recent,
+            robloxForeground = foreground,
+            interactiveNodeCount = if (foreground) preferences.getInt(INTERACTIVE_NODE_COUNT, 0) else 0,
+            recognizedControls = if (foreground) {
+                preferences.getStringSet(RECOGNIZED_CONTROLS, emptySet()).orEmpty().toList().sorted()
+            } else {
+                emptyList()
+            }
+        )
+    }
+
+    internal fun recordWindow(
+        context: Context,
+        robloxForeground: Boolean,
+        interactiveNodeCount: Int = 0,
+        recognizedControls: Set<String> = emptySet()
+    ) {
+        context.getSharedPreferences(PREFERENCES, Context.MODE_PRIVATE).edit()
+            .putBoolean(ROBLOX_FOREGROUND, robloxForeground)
+            .putLong(OBSERVED_AT, System.currentTimeMillis())
+            .putInt(INTERACTIVE_NODE_COUNT, if (robloxForeground) interactiveNodeCount else 0)
+            .putStringSet(RECOGNIZED_CONTROLS, if (robloxForeground) recognizedControls else emptySet())
+            .apply()
+    }
+
+    fun requestStop(context: Context) {
+        context.getSharedPreferences(PREFERENCES, Context.MODE_PRIVATE).edit()
+            .putBoolean(STOP_REQUESTED, true)
+            .apply()
+    }
+
+    internal fun stopRequested(context: Context): Boolean =
+        context.getSharedPreferences(PREFERENCES, Context.MODE_PRIVATE)
+            .getBoolean(STOP_REQUESTED, false)
+
+    internal fun clearStopRequest(context: Context) {
+        context.getSharedPreferences(PREFERENCES, Context.MODE_PRIVATE).edit()
+            .remove(STOP_REQUESTED)
+            .apply()
+    }
+}
