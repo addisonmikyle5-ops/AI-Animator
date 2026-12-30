@@ -7,6 +7,7 @@ import android.view.accessibility.AccessibilityManager
 
 data class AccessibilitySnapshot(
     val serviceEnabled: Boolean,
+    val serviceConnected: Boolean,
     val recentWindowObservation: Boolean,
     val robloxForeground: Boolean,
     val interactiveNodeCount: Int,
@@ -16,6 +17,8 @@ data class AccessibilitySnapshot(
 object AccessibilityMonitor {
     internal const val PREFERENCES = "accessibility_monitor"
     internal const val STOP_REQUESTED = "stop_requested"
+    private const val SERVICE_CONNECTED = "service_connected"
+    private const val SERVICE_CONNECTED_AT = "service_connected_at"
     private const val ROBLOX_FOREGROUND = "roblox_foreground"
     private const val OBSERVED_AT = "observed_at"
     private const val INTERACTIVE_NODE_COUNT = "interactive_node_count"
@@ -38,9 +41,13 @@ object AccessibilityMonitor {
         val recent = observedAt > 0L &&
             System.currentTimeMillis() - observedAt <= OBSERVATION_MAX_AGE_MS
         val enabled = isServiceEnabled(context)
-        val foreground = enabled && recent && preferences.getBoolean(ROBLOX_FOREGROUND, false)
+        val serviceConnectedAt = preferences.getLong(SERVICE_CONNECTED_AT, 0L)
+        val connected = enabled && preferences.getBoolean(SERVICE_CONNECTED, false) &&
+            System.currentTimeMillis() - serviceConnectedAt <= SERVICE_CONNECTION_MAX_AGE_MS
+        val foreground = connected && recent && preferences.getBoolean(ROBLOX_FOREGROUND, false)
         return AccessibilitySnapshot(
             serviceEnabled = enabled,
+            serviceConnected = connected,
             recentWindowObservation = recent,
             robloxForeground = foreground,
             interactiveNodeCount = if (foreground) preferences.getInt(INTERACTIVE_NODE_COUNT, 0) else 0,
@@ -66,6 +73,13 @@ object AccessibilityMonitor {
             .apply()
     }
 
+    internal fun recordServiceConnection(context: Context, connected: Boolean) {
+        context.getSharedPreferences(PREFERENCES, Context.MODE_PRIVATE).edit()
+            .putBoolean(SERVICE_CONNECTED, connected)
+            .putLong(SERVICE_CONNECTED_AT, if (connected) System.currentTimeMillis() else 0L)
+            .apply()
+    }
+
     fun requestStop(context: Context) {
         context.getSharedPreferences(PREFERENCES, Context.MODE_PRIVATE).edit()
             .putBoolean(STOP_REQUESTED, true)
@@ -81,4 +95,6 @@ object AccessibilityMonitor {
             .remove(STOP_REQUESTED)
             .apply()
     }
+
+    private const val SERVICE_CONNECTION_MAX_AGE_MS = 15_000L
 }

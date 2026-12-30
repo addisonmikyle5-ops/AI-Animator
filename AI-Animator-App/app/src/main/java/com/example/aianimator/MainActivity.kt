@@ -127,7 +127,8 @@ class MainActivity : Activity() {
     private fun refreshAccessibilityStatus() {
         val snapshot = AccessibilityMonitor.snapshot(this)
         accessibilityStatus?.text = when {
-            !snapshot.serviceEnabled -> "Accessibility helper: off. Enable it in Android Settings to monitor Roblox."
+            !snapshot.serviceEnabled -> "Accessibility helper: Disabled. Enable it in Android Settings to monitor Roblox."
+            !snapshot.serviceConnected -> "Accessibility helper: Enabled, but disconnected. Reopen or re-enable it in Android Settings."
             !snapshot.recentWindowObservation -> "Accessibility helper: on. Waiting for an app-window change."
             snapshot.robloxForeground -> "Roblox was observed in the foreground. This does not confirm Animate It! is open."
             else -> "Roblox is not currently observed in the foreground."

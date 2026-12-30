@@ -2,6 +2,8 @@ package com.example.aianimator
 
 import android.accessibilityservice.AccessibilityService
 import android.content.SharedPreferences
+import android.os.Handler
+import android.os.Looper
 import android.os.SystemClock
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
@@ -13,6 +15,15 @@ class RobloxAccessibilityService : AccessibilityService() {
     private var stopListenerRegistered = false
     private var stopping = false
     private var lastInspectionAt = 0L
+    private val heartbeatHandler = Handler(Looper.getMainLooper())
+    private val heartbeat = object : Runnable {
+        override fun run() {
+            if (preferences != null && !stopping) {
+                AccessibilityMonitor.recordServiceConnection(this@RobloxAccessibilityService, connected = true)
+                heartbeatHandler.postDelayed(this, SERVICE_HEARTBEAT_INTERVAL_MS)
+            }
+        }
+    }
 
     private val stopListener = SharedPreferences.OnSharedPreferenceChangeListener { sharedPreferences, key ->
         if (key == AccessibilityMonitor.STOP_REQUESTED &&
@@ -28,6 +39,9 @@ class RobloxAccessibilityService : AccessibilityService() {
         preferences = servicePreferences
         servicePreferences.registerOnSharedPreferenceChangeListener(stopListener)
         stopListenerRegistered = true
+        AccessibilityMonitor.recordServiceConnection(this, connected = true)
+        heartbeatHandler.removeCallbacks(heartbeat)
+        heartbeatHandler.postDelayed(heartbeat, SERVICE_HEARTBEAT_INTERVAL_MS)
         if (AccessibilityMonitor.stopRequested(this)) {
             stopMonitoring()
         } else {
@@ -125,6 +139,7 @@ class RobloxAccessibilityService : AccessibilityService() {
     }
 
     private fun releaseMonitoringState() {
+        heartbeatHandler.removeCallbacks(heartbeat)
         val servicePreferences = preferences ?: return
         if (stopListenerRegistered) {
             servicePreferences.unregisterOnSharedPreferenceChangeListener(stopListener)
@@ -132,11 +147,13 @@ class RobloxAccessibilityService : AccessibilityService() {
         }
         preferences = null
         AccessibilityMonitor.recordWindow(this, robloxForeground = false)
+        AccessibilityMonitor.recordServiceConnection(this, connected = false)
     }
 
     companion object {
         private const val ROBLOX_PACKAGE = "com.roblox.client"
         private const val INSPECTION_INTERVAL_MS = 500L
+        private const val SERVICE_HEARTBEAT_INTERVAL_MS = 5_000L
         private const val MAX_NODES_TO_INSPECT = 250
         private val RECOGNIZED_CONTROL_LABELS = mapOf(
             "turn" to "Turn",
