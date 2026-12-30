@@ -239,6 +239,25 @@ class MainActivity : Activity() {
                     moveTaskToBack(true)
                 }
             }, weighted())
+            row.addView(actionButton("Rename") {
+                val nameInput = EditText(this).apply {
+                    setSingleLine(true)
+                    setText(entry.name)
+                    setSelection(text.length)
+                }
+                AlertDialog.Builder(this)
+                    .setTitle("Rename animation")
+                    .setView(nameInput)
+                    .setNegativeButton("Cancel", null)
+                    .setPositiveButton("Save") { _, _ ->
+                        if (AnimationHistoryStore.rename(this, entry.id, nameInput.text.toString())) {
+                            refreshHistory()
+                        } else {
+                            Toast.makeText(this, "Enter a name before saving.", Toast.LENGTH_LONG).show()
+                        }
+                    }
+                    .show()
+            }, weighted())
             row.addView(actionButton("Delete") {
                 AnimationHistoryStore.delete(this, entry.id)
                 refreshHistory()

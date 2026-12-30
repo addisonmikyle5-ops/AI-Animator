@@ -2,10 +2,12 @@ package com.example.aianimator
 
 import android.content.Context
 import org.json.JSONArray
+import org.json.JSONException
 import org.json.JSONObject
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import java.util.UUID
 
 data class AnimationHistoryEntry(
     val id: String,
@@ -24,7 +26,8 @@ object AnimationHistoryStore {
     @Synchronized
     fun save(context: Context, prompt: String, plan: AnimationPlan, status: String = "Ready"): String {
         val entries = load(context).toMutableList()
-        val id = "plan_${System.currentTimeMillis()}"
+        val now = System.currentTimeMillis()
+        val id = UUID.randomUUID().toString()
         entries.add(
             0,
             AnimationHistoryEntry(
@@ -32,7 +35,7 @@ object AnimationHistoryStore {
                 name = plan.summary.ifBlank { "Animation plan" },
                 prompt = prompt,
                 plan = plan,
-                createdAtMillis = System.currentTimeMillis(),
+                createdAtMillis = now,
                 executionStatus = status
             )
         )
@@ -49,34 +52,23 @@ object AnimationHistoryStore {
     }
 
     @Synchronized
-    fun load(context: Context): List<AnimationHistoryEntry> {
-        val raw = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-            .getString(ENTRIES, null) ?: return emptyList()
-        return try {
-            val array = JSONArray(raw)
-            (0 until array.length()).mapNotNull { index ->
-                val item = array.optJSONObject(index) ?: return@mapNotNull null
-                val planJson = item.optString("plan", "")
-                val plan = try {
-                    AnimationPlanParser.parse(planJson)
-                } catch (_: InvalidAnimationPlanException) {
-                    null
-                }
-                plan?.let {
-                    AnimationHistoryEntry(
-                        id = item.optString("id"),
-                        name = item.optString("name", it.summary),
-                        prompt = item.optString("prompt"),
-                        plan = it,
-                        createdAtMillis = item.optLong("createdAt"),
-                        executionStatus = item.optString("executionStatus", "Ready")
-                    )
-                }
-            }
-        } catch (_: Exception) {
-            emptyList()
-        }
+    fun rename(context: Context, id: String, name: String): Boolean {
+        val normalizedName = name.trim().take(MAX_NAME_LENGTH)
+        if (normalizedName.isEmpty()) return false
+        val entries = load(context)
+        if (entries.none { it.id == id }) return false
+        write(context, entries.map {
+            if (it.id == id) it.copy(name = normalizedName) else it
+        })
+        return true
     }
+
+    @Synchronized
+    fun load(context: Context): List<AnimationHistoryEntry> =
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            .getString(ENTRIES, null)
+            ?.let(AnimationHistoryCodec::decode)
+            .orEmpty()
 
     @Synchronized
     fun delete(context: Context, id: String) {
@@ -95,22 +87,54 @@ object AnimationHistoryStore {
             .format(Date(createdAtMillis))
 
     private fun write(context: Context, entries: List<AnimationHistoryEntry>) {
-        val array = JSONArray()
-        entries.forEach { entry ->
-            array.put(
-                JSONObject()
-                    .put("id", entry.id)
-                    .put("name", entry.name)
-                    .put("prompt", entry.prompt)
-                    .put("plan", planJson(entry.plan))
-                    .put("createdAt", entry.createdAtMillis)
-                    .put("executionStatus", entry.executionStatus)
-            )
-        }
         context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
-            .putString(ENTRIES, array.toString())
+            .putString(ENTRIES, AnimationHistoryCodec.encode(entries))
             .apply()
     }
+
+    private const val MAX_NAME_LENGTH = 80
+}
+
+internal object AnimationHistoryCodec {
+    fun decode(raw: String): List<AnimationHistoryEntry> = try {
+        val array = JSONArray(raw)
+        (0 until array.length()).mapNotNull { index ->
+            val item = array.optJSONObject(index) ?: return@mapNotNull null
+            val plan = try {
+                AnimationPlanParser.parse(item.optString("plan", ""))
+            } catch (_: InvalidAnimationPlanException) {
+                null
+            }
+            plan?.takeIf { item.optString("id").isNotBlank() }?.let {
+                val storedName = item.optString("name", it.summary).trim()
+                AnimationHistoryEntry(
+                    id = item.optString("id"),
+                    name = storedName.ifEmpty { it.summary },
+                    prompt = item.optString("prompt"),
+                    plan = it,
+                    createdAtMillis = item.optLong("createdAt"),
+                    executionStatus = item.optString("executionStatus", "Ready")
+                )
+            }
+        }
+    } catch (_: JSONException) {
+        emptyList()
+    }
+
+    fun encode(entries: List<AnimationHistoryEntry>): String =
+        JSONArray().apply {
+            entries.forEach { entry ->
+                put(
+                    JSONObject()
+                        .put("id", entry.id)
+                        .put("name", entry.name)
+                        .put("prompt", entry.prompt)
+                        .put("plan", planJson(entry.plan))
+                        .put("createdAt", entry.createdAtMillis)
+                        .put("executionStatus", entry.executionStatus)
+                )
+            }
+        }.toString()
 
     private fun planJson(plan: AnimationPlan): String =
         JSONObject()

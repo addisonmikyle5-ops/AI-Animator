@@ -57,7 +57,12 @@ class RobloxAccessibilityService : AccessibilityService() {
         if (AccessibilityMonitor.stopRequested(this)) {
             stopMonitoring()
         } else {
-            AccessibilityMonitor.recordWindow(this, robloxForeground = false)
+            if (findRobloxRoot() != null) {
+                inspectRobloxControls()
+                AccessibilityAutomationBridge.pending(this)?.let(::executeAutomationCommand)
+            } else {
+                AccessibilityMonitor.recordWindow(this, robloxForeground = false)
+            }
         }
     }
 
@@ -128,21 +133,18 @@ class RobloxAccessibilityService : AccessibilityService() {
     }
 
     private fun executeAutomationCommand(command: AccessibilityAutomationCommand) {
-        AccessibilityAutomationBridge.markRunning(this, command.id)
         if (!AccessibilityMonitor.snapshot(this).robloxForeground) {
-            AccessibilityAutomationBridge.finish(
+            AccessibilityAutomationBridge.finishFailed(
                 this,
                 command.id,
-                false,
                 "Stopped because Roblox is not detected in the foreground."
             )
             return
         }
         val root = findRobloxRoot() ?: run {
-            AccessibilityAutomationBridge.finish(
+            AccessibilityAutomationBridge.finishFailed(
                 this,
                 command.id,
-                false,
                 "The Roblox accessibility window is unavailable."
             )
             return
@@ -152,28 +154,45 @@ class RobloxAccessibilityService : AccessibilityService() {
             AccessibilityAutomationCommandType.SELECT_LABEL -> {
                 val node = findExactNode(root, command.label)
                 if (node == null) {
-                    AccessibilityAutomationBridge.finish(
+                    AccessibilityAutomationBridge.finishFailed(
                         this,
                         command.id,
-                        false,
-                        "The '${command.label}' control was not exposed. Perform this step manually."
+                        "The '${command.label}' control is missing or ambiguous. Perform this step manually."
                     )
                     return
                 }
-                val accepted = node.isEnabled && node.isVisibleToUser &&
-                    node.performAction(AccessibilityNodeInfo.ACTION_CLICK)
-                if (accepted) {
-                    AccessibilityAutomationBridge.finish(
+                if (isNodeSelected(node)) {
+                    AccessibilityAutomationBridge.finishVerified(
+                        this,
+                        command.id
+                    )
+                    return
+                }
+                if (!node.isEnabled || !node.isVisibleToUser) {
+                    AccessibilityAutomationBridge.finishFailed(
                         this,
                         command.id,
-                        true,
-                        "The accessibility helper dispatched a click on '${command.label}'. Verify the editor visually."
+                        "The '${command.label}' node is disabled or not visible."
+                    )
+                    return
+                }
+                AccessibilityAutomationBridge.markDispatched(this, command.id)
+                val accepted = node.performAction(AccessibilityNodeInfo.ACTION_CLICK)
+                if (accepted) {
+                    AccessibilityAutomationBridge.markAcknowledged(this, command.id)
+                    AccessibilityAutomationBridge.markVerifying(
+                        this,
+                        command.id,
+                        "Click sent to '${command.label}'; waiting for Android to expose selected/checked state."
+                    )
+                    heartbeatHandler.postDelayed(
+                        { verifySelection(command, attempts = 0) },
+                        VERIFY_ACTION_DELAY_MS
                     )
                 } else {
-                    AccessibilityAutomationBridge.finish(
+                    AccessibilityAutomationBridge.finishFailed(
                         this,
                         command.id,
-                        false,
                         "The '${command.label}' control could not be activated."
                     )
                 }
@@ -181,20 +200,18 @@ class RobloxAccessibilityService : AccessibilityService() {
             AccessibilityAutomationCommandType.SET_TIMELINE -> {
                 val timeline = findTimelineNode(root)
                 if (timeline == null) {
-                    AccessibilityAutomationBridge.finish(
+                    AccessibilityAutomationBridge.finishFailed(
                         this,
                         command.id,
-                        false,
                         "The timeline was not exposed as an adjustable accessibility control."
                     )
                     return
                 }
                 val range = timeline.rangeInfo
                 if (range == null) {
-                    AccessibilityAutomationBridge.finish(
+                    AccessibilityAutomationBridge.finishFailed(
                         this,
                         command.id,
-                        false,
                         "A timeline control was found, but it is not adjustable through Android accessibility."
                     )
                     return
@@ -205,23 +222,34 @@ class RobloxAccessibilityService : AccessibilityService() {
                 val arguments = Bundle().apply {
                     putFloat(AccessibilityNodeInfo.ACTION_ARGUMENT_PROGRESS_VALUE, target)
                 }
-                val accepted = timeline.isEnabled && timeline.isVisibleToUser &&
-                    timeline.performAction(
+                if (!timeline.isEnabled || !timeline.isVisibleToUser) {
+                    AccessibilityAutomationBridge.finishFailed(
+                        this,
+                        command.id,
+                        "The timeline control is disabled or not visible."
+                    )
+                    return
+                }
+                AccessibilityAutomationBridge.markDispatched(this, command.id)
+                val accepted = timeline.performAction(
                         AccessibilityNodeInfo.AccessibilityAction.ACTION_SET_PROGRESS.id,
                         arguments
                     )
                 if (accepted) {
-                    AccessibilityAutomationBridge.finish(
+                    AccessibilityAutomationBridge.markAcknowledged(this, command.id)
+                    AccessibilityAutomationBridge.markVerifying(
                         this,
                         command.id,
-                        true,
-                        "The exposed timeline control accepted an approximate ${command.progressPercent}% position. Verify it visually."
+                        "Timeline position requested; checking the value reported by Android."
+                    )
+                    heartbeatHandler.postDelayed(
+                        { verifyTimeline(command, target, range.min, range.max, attempts = 0) },
+                        VERIFY_ACTION_DELAY_MS
                     )
                 } else {
-                    AccessibilityAutomationBridge.finish(
+                    AccessibilityAutomationBridge.finishFailed(
                         this,
                         command.id,
-                        false,
                         "The timeline position could not be set through Android accessibility."
                     )
                 }
@@ -229,28 +257,151 @@ class RobloxAccessibilityService : AccessibilityService() {
             AccessibilityAutomationCommandType.PREVIEW -> {
                 val play = findExactNode(root, command.label.ifBlank { "Play" })
                 if (play == null) {
-                    AccessibilityAutomationBridge.finish(
+                    AccessibilityAutomationBridge.finishFailed(
                         this,
                         command.id,
-                        false,
                         "The Play control was not exposed."
                     )
                 } else {
-                    val accepted = play.isEnabled && play.isVisibleToUser &&
-                        play.performAction(AccessibilityNodeInfo.ACTION_CLICK)
-                    AccessibilityAutomationBridge.finish(
-                        this,
-                        command.id,
-                        accepted,
-                        if (accepted) {
-                            "The exposed Play control was activated. Verify the preview visually."
-                        } else {
+                    if (!play.isEnabled || !play.isVisibleToUser) {
+                        AccessibilityAutomationBridge.finishFailed(
+                            this,
+                            command.id,
+                            "The Play control is disabled or not visible."
+                        )
+                        return
+                    }
+                    AccessibilityAutomationBridge.markDispatched(this, command.id)
+                    val accepted = play.performAction(AccessibilityNodeInfo.ACTION_CLICK)
+                    if (accepted) {
+                        AccessibilityAutomationBridge.markAcknowledged(this, command.id)
+                        AccessibilityAutomationBridge.markVerifying(
+                            this,
+                            command.id,
+                            "Play was activated; checking whether the interface exposes a playing state."
+                        )
+                        heartbeatHandler.postDelayed(
+                            { verifyPreview(command, attempts = 0) },
+                            VERIFY_ACTION_DELAY_MS
+                        )
+                    } else {
+                        AccessibilityAutomationBridge.finishFailed(
+                            this,
+                            command.id,
                             "The Play control could not be activated."
-                        }
-                    )
+                        )
+                    }
                 }
             }
         }
+    }
+
+    private fun verifySelection(command: AccessibilityAutomationCommand, attempts: Int) {
+        if (!isCurrentCommand(command.id)) return
+        val node = findRobloxRoot()?.let { findExactNode(it, command.label) }
+        when (AccessibilityActionVerifier.verificationDecision(
+            verified = node != null && isNodeSelected(node),
+            attempts = attempts,
+            maximumAttempts = MAX_VERIFICATION_ATTEMPTS
+        )) {
+            AccessibilityActionVerifier.Decision.VERIFIED ->
+                AccessibilityAutomationBridge.finishVerified(this, command.id)
+            AccessibilityActionVerifier.Decision.TIMED_OUT ->
+                AccessibilityAutomationBridge.finishUnverified(
+                    this,
+                    command.id,
+                    "The '${command.label}' click was dispatched, but selection state is not exposed. Stopped before the next action.",
+                    timedOut = true
+                )
+            AccessibilityActionVerifier.Decision.RETRY ->
+                heartbeatHandler.postDelayed(
+                    { verifySelection(command, attempts + 1) },
+                    VERIFY_ACTION_DELAY_MS
+                )
+        }
+    }
+
+    private fun verifyTimeline(
+        command: AccessibilityAutomationCommand,
+        target: Float,
+        minimum: Float,
+        maximum: Float,
+        attempts: Int
+    ) {
+        if (!isCurrentCommand(command.id)) return
+        val current = findRobloxRoot()?.let(::findTimelineNode)?.rangeInfo?.current
+        val verified = current != null &&
+            AccessibilityActionVerifier.isNearTimelineValue(
+                current = current,
+                target = target,
+                minimum = minimum,
+                maximum = maximum
+            )
+        when (AccessibilityActionVerifier.verificationDecision(
+            verified,
+            attempts,
+            MAX_VERIFICATION_ATTEMPTS
+        )) {
+            AccessibilityActionVerifier.Decision.VERIFIED ->
+                AccessibilityAutomationBridge.finishVerified(this, command.id)
+            AccessibilityActionVerifier.Decision.TIMED_OUT ->
+                AccessibilityAutomationBridge.finishUnverified(
+                    this,
+                    command.id,
+                    "Timeline position was requested, but Android did not report the expected value. Stopped before selecting or editing.",
+                    timedOut = true
+                )
+            AccessibilityActionVerifier.Decision.RETRY ->
+                heartbeatHandler.postDelayed(
+                    { verifyTimeline(command, target, minimum, maximum, attempts + 1) },
+                    VERIFY_ACTION_DELAY_MS
+                )
+        }
+    }
+
+    private fun verifyPreview(command: AccessibilityAutomationCommand, attempts: Int) {
+        if (!isCurrentCommand(command.id)) return
+        val root = findRobloxRoot()
+        val playing = root?.let { findExactNode(it, "Pause") != null } == true
+        when (AccessibilityActionVerifier.verificationDecision(
+            AccessibilityActionVerifier.isPreviewPlaying(playing),
+            attempts,
+            MAX_VERIFICATION_ATTEMPTS
+        )) {
+            AccessibilityActionVerifier.Decision.VERIFIED ->
+                AccessibilityAutomationBridge.finishVerified(this, command.id)
+            AccessibilityActionVerifier.Decision.TIMED_OUT ->
+                AccessibilityAutomationBridge.finishUnverified(
+                    this,
+                    command.id,
+                    "Play was dispatched, but a playing state was not exposed. Check playback manually.",
+                    timedOut = true
+                )
+            AccessibilityActionVerifier.Decision.RETRY ->
+                heartbeatHandler.postDelayed(
+                    { verifyPreview(command, attempts + 1) },
+                    VERIFY_ACTION_DELAY_MS
+                )
+        }
+    }
+
+    private fun isNodeSelected(node: AccessibilityNodeInfo): Boolean {
+        if (AccessibilityActionVerifier.isSelected(node.isSelected, node.isChecked)) return true
+        return android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.R &&
+            node.stateDescription?.toString()?.contains("selected", ignoreCase = true) == true
+    }
+
+    private fun isCurrentCommand(commandId: String): Boolean {
+        if (!AccessibilityAutomationBridge.isActive(this, commandId)) return false
+        if (!AccessibilityMonitor.snapshot(this).robloxForeground) {
+            AccessibilityAutomationBridge.finishFailed(
+                this,
+                commandId,
+                "Roblox stopped being the foreground app during verification."
+            )
+            return false
+        }
+        return true
     }
 
     private fun findRobloxRoot(): AccessibilityNodeInfo? =
@@ -265,48 +416,55 @@ class RobloxAccessibilityService : AccessibilityService() {
     ): AccessibilityNodeInfo? {
         val target = label.trim().lowercase(Locale.ROOT)
         val nodes = ArrayDeque<AccessibilityNodeInfo>()
+        val matches = mutableListOf<AccessibilityNodeInfo>()
         nodes.add(root)
         var visited = 0
-        while (nodes.isNotEmpty() && visited < MAX_NODES_TO_INSPECT) {
+        while (nodes.isNotEmpty() && visited < MAX_NODES_TO_INSPECT && matches.size < 2) {
             val node = nodes.removeFirst()
             visited++
             val nodeLabel = (node.contentDescription?.toString() ?: node.text?.toString())
                 ?.trim()?.lowercase(Locale.ROOT)
-            if (nodeLabel == target && node.isClickable) return node
+            if (nodeLabel == target && node.isClickable && node.isVisibleToUser) matches += node
             for (index in 0 until node.childCount) {
                 node.getChild(index)?.let(nodes::addLast)
             }
         }
-        return null
+        return matches.singleOrNull().takeIf {
+            AccessibilityActionVerifier.isUnambiguousCandidateCount(matches.size)
+        }
     }
 
     private fun findTimelineNode(root: AccessibilityNodeInfo): AccessibilityNodeInfo? {
         val nodes = ArrayDeque<AccessibilityNodeInfo>()
         nodes.add(root)
         var visited = 0
-        var labeledTimeline: AccessibilityNodeInfo? = null
+        val adjustableCandidates = mutableListOf<AccessibilityNodeInfo>()
+        val labeledCandidates = mutableListOf<AccessibilityNodeInfo>()
         while (nodes.isNotEmpty() && visited < MAX_NODES_TO_INSPECT) {
             val node = nodes.removeFirst()
             visited++
             val label = (node.contentDescription?.toString() ?: node.text?.toString())
                 ?.trim()?.lowercase(Locale.ROOT)
-            val className = node.className?.toString()?.lowercase(Locale.ROOT).orEmpty()
-            if (node.rangeInfo != null &&
-                (label?.contains("timeline") == true ||
-                    className.contains("seekbar") ||
-                    className.contains("progressbar"))
-            ) {
-                return node
+            if (node.rangeInfo != null && label?.contains("timeline") == true) {
+                adjustableCandidates += node
             }
-            if (label?.contains("timeline") == true) labeledTimeline = node
+            if (label?.contains("timeline") == true) labeledCandidates += node
             for (index in 0 until node.childCount) {
                 node.getChild(index)?.let(nodes::addLast)
             }
         }
-        return labeledTimeline
+        val candidates = if (adjustableCandidates.isNotEmpty()) {
+            adjustableCandidates
+        } else {
+            labeledCandidates
+        }
+        return candidates.singleOrNull().takeIf {
+            AccessibilityActionVerifier.isUnambiguousCandidateCount(candidates.size)
+        }
     }
 
     override fun onInterrupt() {
+        heartbeatHandler.removeCallbacks(heartbeat)
         AccessibilityMonitor.recordWindow(this, robloxForeground = false)
         AccessibilityMonitor.recordServiceConnection(this, connected = false)
     }
@@ -351,6 +509,8 @@ class RobloxAccessibilityService : AccessibilityService() {
         private const val ROBLOX_PACKAGE = "com.roblox.client"
         private const val INSPECTION_INTERVAL_MS = 500L
         private const val SERVICE_HEARTBEAT_INTERVAL_MS = 5_000L
+        private const val VERIFY_ACTION_DELAY_MS = 200L
+        private const val MAX_VERIFICATION_ATTEMPTS = 5
         private const val MAX_NODES_TO_INSPECT = 250
         private val RECOGNIZED_CONTROL_LABELS = mapOf(
             "turn" to "Turn",

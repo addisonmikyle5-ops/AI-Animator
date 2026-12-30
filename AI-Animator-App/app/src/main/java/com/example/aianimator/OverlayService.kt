@@ -200,7 +200,7 @@ class OverlayService : Service() {
         sessionRow?.addView(makeButton("Stop") { stopSession() }, weightedButton())
         resetButton = makeButton("Reset") { resetSession() }.apply { visibility = View.GONE }
         sessionRow?.addView(resetButton, weightedButton())
-        completeButton = makeButton("Mark complete") { completeSession() }.apply { visibility = View.GONE }
+        completeButton = makeButton("Finish steps") { completeSession() }.apply { visibility = View.GONE }
         sessionRow?.addView(completeButton, weightedButton())
         restartButton = makeButton("Restart") { restartSession() }.apply { visibility = View.GONE }
         sessionRow?.addView(restartButton, weightedButton())
@@ -415,7 +415,9 @@ class OverlayService : Service() {
 
     private fun completeSession() {
         if (!executionManager.complete()) return
-        historyId?.let { AnimationHistoryStore.updateStatus(this, it, "Guided session completed") }
+        historyId?.let {
+            AnimationHistoryStore.updateStatus(this, it, "Guided steps finished; Roblox edits unverified")
+        }
         renderExecutionState()
     }
 
@@ -525,7 +527,7 @@ class OverlayService : Service() {
                 AnimationExecutionState.GENERATING -> "Generating and validating the plan…"
                 AnimationExecutionState.ERROR -> current.error ?: "An error occurred."
                 AnimationExecutionState.STOPPED -> "No work is running. Nothing was edited in Roblox."
-                AnimationExecutionState.COMPLETED -> "Guided session marked complete. Use Animate It! playback to preview and save the project manually."
+                AnimationExecutionState.COMPLETED -> "Guided steps finished. This does not confirm that 3D edits or keyframes were made. Preview and save through Animate It!."
                 AnimationExecutionState.IDLE -> "No guided session is active."
                 else -> "No keyframe is selected."
             }
@@ -596,7 +598,9 @@ class OverlayService : Service() {
                 View.GONE
             }
         completeButton?.visibility =
-            if (current.state == AnimationExecutionState.RUNNING) View.VISIBLE else View.GONE
+            if (current.state == AnimationExecutionState.RUNNING &&
+                current.plan != null && current.keyframeIndex == current.plan.keyframes.lastIndex
+            ) View.VISIBLE else View.GONE
         restartButton?.visibility =
             if (current.state in setOf(
                     AnimationExecutionState.STOPPED,
@@ -671,23 +675,30 @@ class OverlayService : Service() {
         if (activeAutomationCommandId != commandId) return
         val status = AccessibilityAutomationBridge.status(this, commandId)
         when (status?.state) {
-            "success" -> {
+            "verified" -> {
                 AccessibilityAutomationBridge.clearCommand(this, commandId)
                 activeAutomationCommandId = null
                 automationStepIndex++
                 mainHandler.postDelayed({ submitNextVerifiedAutomationStep() }, 350)
             }
-            "failed", "cancelled" -> {
+            "failed", "unverified", "timed_out", "cancelled" -> {
+                AccessibilityAutomationBridge.clearCommand(this, commandId)
                 activeAutomationCommandId = null
-                val message = status.message
+                val message = status.failureReason ?: "The action was not verified."
                 executionManager.pause()
                 instructionText?.text =
-                    "Automatic control step paused: $message Use the manual instructions and press Resume after the control is available."
+                    "Automation paused: $message Use the manual instructions, then Resume only when it is safe."
                 renderExecutionState()
             }
-            "pending", "running" -> {
+            "requested", "dispatched", "acknowledged", "verifying" -> {
+                instructionText?.text = automationStatusText(status)
                 if (attempts >= 30) {
-                    cancelVerifiedAutomation()
+                    AccessibilityAutomationBridge.timeout(
+                        this,
+                        commandId,
+                        "The accessibility action did not complete verification within six seconds."
+                    )
+                    activeAutomationCommandId = null
                     executionManager.pause()
                     instructionText?.text =
                         "Automatic control step timed out. Use the manual instructions and press Resume."
@@ -746,19 +757,27 @@ class OverlayService : Service() {
         if (activeAutomationCommandId != commandId) return
         val status = AccessibilityAutomationBridge.status(this, commandId)
         when (status?.state) {
-            "success" -> {
+            "verified" -> {
                 AccessibilityAutomationBridge.clearCommand(this, commandId)
                 activeAutomationCommandId = null
-                instructionText?.text = status.message
+                instructionText?.text =
+                    "Preview action verified: ${status.expectedResult}"
             }
-            "failed", "cancelled" -> {
+            "failed", "unverified", "timed_out", "cancelled" -> {
+                AccessibilityAutomationBridge.clearCommand(this, commandId)
                 activeAutomationCommandId = null
                 instructionText?.text =
-                    "Preview could not be activated automatically: ${status.message} Press Play manually in Animate It!."
+                    "Preview could not be verified: ${status.failureReason ?: "No verification result."} Press Play manually in Animate It!."
             }
-            "pending", "running" -> {
+            "requested", "dispatched", "acknowledged", "verifying" -> {
+                instructionText?.text = automationStatusText(status)
                 if (attempts >= 30) {
-                    cancelVerifiedAutomation()
+                    AccessibilityAutomationBridge.timeout(
+                        this,
+                        commandId,
+                        "Play did not produce a verifiable playback state within six seconds."
+                    )
+                    activeAutomationCommandId = null
                     instructionText?.text =
                         "Preview timed out. Press Play manually in Animate It!"
                 } else {
@@ -781,6 +800,18 @@ class OverlayService : Service() {
                 }
             }
         }
+    }
+
+    private fun automationStatusText(status: AccessibilityAutomationStatus?): String {
+        if (status == null) return "Waiting for accessibility action status…"
+        val phase = when (status.state) {
+            "requested" -> "requested"
+            "dispatched" -> "dispatched to Android accessibility"
+            "acknowledged" -> "acknowledged by Android; awaiting UI verification"
+            else -> "verifying UI state"
+        }
+        val detail = status.detail?.let { " $it" }.orEmpty()
+        return "Automation: $phase. Expected: ${status.expectedResult}.$detail"
     }
 
     private fun cancelActiveGeneration() {

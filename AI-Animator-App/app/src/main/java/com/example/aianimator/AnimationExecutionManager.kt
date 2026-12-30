@@ -85,10 +85,14 @@ class AnimationExecutionManager {
     fun resume(): Boolean = transition(AnimationExecutionState.PAUSED, AnimationExecutionState.RUNNING)
 
     @Synchronized
-    fun complete(): Boolean = transition(
-        AnimationExecutionState.RUNNING,
-        AnimationExecutionState.COMPLETED
-    )
+    fun complete(): Boolean {
+        val plan = current.plan ?: return false
+        if (current.state != AnimationExecutionState.RUNNING ||
+            current.keyframeIndex != plan.keyframes.lastIndex
+        ) return false
+        current = current.copy(state = AnimationExecutionState.COMPLETED, error = null)
+        return true
+    }
 
     @Synchronized
     fun restart(): Boolean {

@@ -108,6 +108,7 @@ class AnimationExecutionManagerTest {
     @Test
     fun completeAndRestartReturnToFirstKeyframe() {
         startGuidedSession()
+        assertFalse(manager.complete())
         assertTrue(manager.nextStep())
         assertTrue(manager.complete())
         assertEquals(AnimationExecutionState.COMPLETED, manager.snapshot().state)
